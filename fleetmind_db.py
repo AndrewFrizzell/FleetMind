@@ -337,6 +337,85 @@ def create_tables(conn):
     );
     """)
 
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS Company (
+        company_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        access_code TEXT NOT NULL UNIQUE,
+        active INTEGER NOT NULL DEFAULT 1,
+        subscription_status TEXT NOT NULL DEFAULT 'trial'
+            CHECK(
+                subscription_status IN (
+                    'trial',
+                    'active',
+                    'past_due',
+                    'suspended',
+                    'cancelled'
+                )
+            ),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS CompanyUser (
+        company_user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        company_employee_id TEXT,
+        display_role TEXT,
+        membership_status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (
+                membership_status IN (
+                    'pending',
+                    'approved',
+                    'rejected'
+                )
+            ),
+        active INTEGER NOT NULL DEFAULT 1,
+        joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+        FOREIGN KEY (company_id)
+            REFERENCES Company(company_id),
+
+        FOREIGN KEY (user_id)
+            REFERENCES User(user_id),
+
+        UNIQUE(company_id, user_id),
+        UNIQUE(company_id, company_employee_id)
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS Permission (
+        permission_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        permission_key TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT,
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS CompanyUserPermission (
+        company_user_permission_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        
+        company_user_id INTEGER NOT NULL,
+        permission_id INTEGER NOT NULL,
+
+        FOREIGN KEY (company_user_id)
+            REFERENCES CompanyUser(company_user_id)
+            ON DELETE CASCADE,
+
+        FOREIGN KEY (permission_id)
+            REFERENCES Permission(permission_id)
+            ON DELETE CASCADE,
+
+        UNIQUE(company_user_id, permission_id)
+    );
+    """)
+
+
 
 if __name__ == "__main__":
     conn = get_connection()   

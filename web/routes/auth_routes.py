@@ -2,6 +2,8 @@ from flask import Blueprint, render_template, request, redirect, url_for, sessio
 
 from fleetmind_db import get_connection
 
+from werkzeug.security import check_password_hash
+
 auth_bp = Blueprint("auth", __name__)
 
 def get_user_by_email(conn, email: str):
@@ -43,7 +45,7 @@ def login():
         #mvp compare to password_hash column exactly 
         #later store real hashes and verify properly 
 
-        if password != password_hash:
+        if not check_password_hash(password_hash, password):
             flash("Invalid email or password.")
             return render_template("login.html")
         
