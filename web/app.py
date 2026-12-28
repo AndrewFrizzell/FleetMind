@@ -43,6 +43,10 @@ from routes.maintenance_routes import(
     maintenance_bp
 )
 
+from routes.company_admin import(
+    company_admin_bp
+)
+
 
 
 
@@ -57,6 +61,7 @@ app.register_blueprint(job_bp)
 app.register_blueprint(work_order_bp)
 app.register_blueprint(part_bp)
 app.register_blueprint(maintenance_bp)
+app.register_blueprint(company_admin_bp)
 
 
 if __name__ == "__main__":
