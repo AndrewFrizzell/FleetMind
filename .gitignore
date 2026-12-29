@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environments
+venv/
+.venv/
+
+# Database
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Environment variables
+.env
+
+# macOS
+.DS_Store
