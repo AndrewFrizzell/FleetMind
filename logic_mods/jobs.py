@@ -56,7 +56,10 @@ def get_machines_for_job(conn, job_id, *, company_id):
             model,
             current_meter_reading,
             operational_state,
-            status
+            status,
+            (SELECT i.operator_id FROM Inspections i
+             WHERE i.machine_id = Machine.machine_id AND i.status = 'open'
+             ORDER BY i.inspection_date DESC LIMIT 1) AS open_operator_id
         FROM Machine
         WHERE company_id = ?
             AND current_job_id = ?

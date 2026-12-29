@@ -28,6 +28,9 @@
                 </div>
             </div>
 
+            {% if not owner %}
+                <p class="muted">Management is read-only until an eligible company owner is configured.</p>
+            {% endif %}
             {% if users and users|length > 0 %}
                 <div class="table-wrapper">
                     <table>
@@ -37,13 +40,14 @@
                             <th>Role</th>
                             <th>Membership</th>
                             <th>Active</th>
-                            <th>Action</th>
+                            <th>Membership details</th>
                         </tr>
 
                         {% for user in users %}
                             <tr>
                                 <td>
                                     <strong>{{ user.name }}</strong>
+                                    {% if user.user_id == owner %}<span class="status-badge status-active">Owner</span>{% endif %}
                                     <br>
                                     <span class="muted">
                                         {{ user.email }}
@@ -59,7 +63,9 @@
                                 </td>
 
                                 <td>
-                                    {% if user.membership_status == "approved" %}
+                                    {% if user.membership_status == "approved" and (not user.active or not user.account_active) %}
+                                        <span class="status-badge status-inactive">Disabled</span>
+                                    {% elif user.membership_status == "approved" %}
                                         <span class="status-badge status-active">
                                             Approved
                                         </span>
@@ -74,12 +80,8 @@
                                     {% endif %}
                                 </td>
 
-                                <td>{{ "Yes" if user.active else "No" }}</td>
-                                <td>
-                                    <a href="#">
-                                        Manage
-                                    </a>
-                                </td>
+                                <td>{{ "Yes" if user.membership_status == "approved" and user.active == 1 and user.account_active == 1 else "No" }}</td>
+                                <td><a href="{{ url_for('company_admin.member', company_user_id=user.company_user_id) }}">Review</a></td>
                             </tr>
                         {% endfor %}
                     </table>

@@ -31,12 +31,14 @@
 
                     {% for inspection in inspections %}
                         <tr>
-                            <td>{{ inspection.inspection_id }}</td>
+                            <td><a href="{{ url_for('inspection.inspection_detail', inspection_id=inspection.inspection_id) }}">{{ inspection.inspection_id }}</a></td>
                             <td>{{ inspection.inspection_date}}</td>
                             <td>
+                                {% if has_permission("machines.view") %}
                                 {{ inspection.make }} {{ inspection.model}}
                                 <br>
                                 <span class="muted">{{ inspection.serial_number }}</span>
+                                {% endif %}
                             </td>
                             <td>
                                 {% if inspection.operator_name %}
@@ -48,9 +50,11 @@
                             <td>{{ "Yes" if inspection.passed == 1 else "No"}}</td>
                             <td>{{ inspection.notes }}</td>
                             <td>
+                                {% if has_permission("machines.view") %}
                                 <a href="{{ url_for('machine.machine_profile', machine_id=inspection.machine_id) }}">
                                     Machine
                                 </a>
+                                {% endif %}
                             </td>
                         </tr>
                     {% endfor %}

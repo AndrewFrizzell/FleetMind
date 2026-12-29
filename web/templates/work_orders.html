@@ -45,10 +45,12 @@
                                     </td>
                                     
                                     <td>
+                                        {% if has_permission("machines.view") %}
                                         <a href="{{ url_for('machine.machine_profile', machine_id=wo.machine_id) }}">
                                             {{ wo.unit_number }}
                                         </a>
                                         -{{ wo.make }} {{ wo.model }}
+                                        {% endif %}
                                     </td>
 
                                     <td>{{ wo.priority }}</td>

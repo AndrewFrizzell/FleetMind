@@ -10,7 +10,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import login_required
+from routes.auth_helpers import has_permission, permission_required
 
 from logic_mods.parts import (
     add_work_order_part,
@@ -49,11 +49,8 @@ part_bp = Blueprint("part", __name__)
 
 
 @part_bp.route("/work-orders/<int:work_order_id>/parts/add", methods=["POST"])
-@login_required
+@permission_required("work_orders.view", "work_orders.change_status", "parts.view", "parts.add")
 def add_work_order_part_route(work_order_id):
-
-    if session.get("role") not in ["mechanic", "equipment_manager"]:
-        return "Forbidden", 403
 
     part_number = request.form.get("part_number", "").strip()
     description = request.form.get("description", "").strip()
@@ -61,6 +58,8 @@ def add_work_order_part_route(work_order_id):
     status = request.form.get("status") or "needed"
     note = request.form.get("note", "").strip()
 
+    if status != "needed" and not has_permission("parts.change_status"):
+        return "Forbidden", 403
     if not description:
         flash("Description is required.")
         return redirect(
@@ -124,11 +123,8 @@ def add_work_order_part_route(work_order_id):
 
 
 @part_bp.route("/work-orders/<int:work_order_id>/parts/<int:part_id>/status", methods=["POST"])
-@login_required
+@permission_required("work_orders.view", "parts.view", "parts.change_status")
 def update_work_order_part_status_route(work_order_id, part_id):
-
-    if session.get("role") not in ["mechanic", "equipment_manager"]:
-        return "Forbidden", 403
 
     status = request.form.get("status")
 
@@ -168,11 +164,8 @@ def update_work_order_part_status_route(work_order_id, part_id):
 
 
 @part_bp.route("/manager/parts")
-@login_required
+@permission_required("parts.view")
 def manager_parts():
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
 
@@ -187,11 +180,8 @@ def manager_parts():
     )
 
 @part_bp.route("/manager/part-requests")
-@login_required
+@permission_required("parts.view", "work_orders.view", "machines.view")
 def manager_part_request():
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
     part_request = get_open_part_requests(conn, company_id=g.company_id)
@@ -204,11 +194,8 @@ def manager_part_request():
     )
 
 @part_bp.route("/part-requests/<int:work_order_part_id>", methods=["GET", "POST"])
-@login_required
+@permission_required("parts.view", "work_orders.view", "machines.view", "parts.edit")
 def manage_part_request(work_order_part_id):
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
     part = get_work_order_part_by_id(conn, work_order_part_id, company_id=g.company_id)
@@ -236,7 +223,10 @@ def manage_part_request(work_order_part_id):
         part_number = (request.form.get("part_number") or "").strip()
         description = (request.form.get("description") or "").strip()
         quantity = request.form.get("quantity") or 1
-        status = request.form.get("status") or "needed"
+        status = request.form.get("status") or part["status"]
+        if status != part["status"] and not has_permission("parts.change_status"):
+            conn.close()
+            return "Forbidden", 403
         note = (request.form.get("note") or "").strip()
 
         if not description:
@@ -280,11 +270,8 @@ def manage_part_request(work_order_part_id):
     )
 
 @part_bp.route("/manager/parts/add", methods=["GET", "POST"])
-@login_required
+@permission_required("parts.view", "parts.add", "parts.catalog_create", "machines.view")
 def add_catalog_part():
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
 
@@ -297,6 +284,8 @@ def add_catalog_part():
         request_part = None
         originating_machine = None
 
+        if work_order_part_id and not (has_permission("work_orders.view") and has_permission("parts.edit")):
+            return "Forbidden", 403
         if work_order_part_id:
             request_part = get_work_order_part_by_id(
                 conn,
@@ -416,11 +405,8 @@ def add_catalog_part():
 @part_bp.route(
     "/part-request/<int:work_order_part_id>/link-catalog", methods=["POST"]
 )
-@login_required
+@permission_required("parts.view", "work_orders.view", "machines.view", "parts.edit")
 def link_catalog_part_route(work_order_part_id):
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     catalog_part_id = request.form.get("catalog_part_id")
 
@@ -486,10 +472,8 @@ def link_catalog_part_route(work_order_part_id):
     )
 
 @part_bp.route("/manager/parts/<int:part_id>")
-@login_required
+@permission_required("parts.view")
 def catalog_part_detail(part_id):
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
 
@@ -499,9 +483,13 @@ def catalog_part_detail(part_id):
         if catalog_part is None:
             return "Part not found.", 404
 
-        compatible_machines = get_compatible_machines_for_part(conn, part_id, company_id=g.company_id)
+        compatible_machines = []
+        if has_permission("machines.view"):
+            compatible_machines = get_compatible_machines_for_part(conn, part_id, company_id=g.company_id)
 
-        request_history = get_part_request_history(conn, part_id, company_id=g.company_id)
+        request_history = []
+        if has_permission("machines.view") and has_permission("work_orders.view"):
+            request_history = get_part_request_history(conn, part_id, company_id=g.company_id)
 
         return render_template(
             "catalog_part_detail.html",

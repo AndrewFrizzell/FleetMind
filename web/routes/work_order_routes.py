@@ -10,7 +10,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import login_required
+from routes.auth_helpers import has_permission, permission_required
 
 from logic_mods.work_orders import (
     get_all_work_orders,
@@ -33,8 +33,7 @@ from logic_mods.parts import (
 )
 
 from logic_mods.users import (
-    get_mechanics,
-    get_user_by_id
+    get_mechanics
 )
 
 from logic_mods.maintenance import (
@@ -44,14 +43,18 @@ from logic_mods.maintenance import (
 work_order_bp = Blueprint("work_order", __name__)
 
 @work_order_bp.route("/work-orders/<int:work_order_id>")
-@login_required
+@permission_required("work_orders.view")
 def work_order_detail(work_order_id):
     conn = get_connection()
 
     work_order = get_work_order_by_id(conn, work_order_id, company_id=g.company_id)
     timeline = get_work_order_timeline(conn, work_order_id, company_id=g.company_id)
-    parts = get_work_order_parts(conn, work_order_id, company_id=g.company_id)
-    mechanics = get_mechanics(conn, company_id=g.company_id)
+    parts = []
+    if has_permission("parts.view"):
+        parts = get_work_order_parts(conn, work_order_id, company_id=g.company_id)
+    mechanics = []
+    if has_permission("work_orders.assign"):
+        mechanics = get_mechanics(conn, company_id=g.company_id)
 
     conn.close()
 
@@ -69,11 +72,8 @@ def work_order_detail(work_order_id):
 
 
 @work_order_bp.route("/work-orders/<int:work_order_id>/assign-mechanic", methods=["POST"])
-@login_required
+@permission_required("work_orders.view", "work_orders.assign")
 def assign_work_order_mechanic_route(work_order_id):
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     mechanic_id = request.form.get("mechanic_id")
 
@@ -89,8 +89,9 @@ def assign_work_order_mechanic_route(work_order_id):
         conn.close()
         return "Work order not found", 404
 
-    mechanic = get_user_by_id(conn, mechanic_id, company_id=g.company_id)
-    if mechanic is None or mechanic["role"] != "mechanic":
+    eligible = get_mechanics(conn, company_id=g.company_id)
+    mechanic = next((row for row in eligible if str(row["user_id"]) == mechanic_id), None)
+    if mechanic is None:
         conn.close()
         return "Mechanic not found", 404
 
@@ -129,7 +130,7 @@ def assign_work_order_mechanic_route(work_order_id):
 
 
 @work_order_bp.route("/work-orders/<int:work_order_id>/comments/add", methods=["POST"])
-@login_required
+@permission_required("work_orders.view", "work_orders.comment")
 def add_work_order_comment_route(work_order_id):
     comment = request.form.get("comment", "").strip()
 
@@ -157,12 +158,8 @@ def add_work_order_comment_route(work_order_id):
 
 
 @work_order_bp.route("/manager/work-orders")
-@login_required
+@permission_required("work_orders.view")
 def manager_work_orders():
-
-    if session.get("role") != "equipment_manager":
-        flash("you do not have permission to view that page.")
-        return redirect(url_for("dashboard.dashboard"))
 
     conn= get_connection()
 
@@ -199,8 +196,7 @@ def manager_work_orders():
             work_orders=work_orders,
             grouped_work_orders=grouped_work_orders,
             status_order=status_order,
-            status_labels=status_labels,
-            role=session.get("role")
+            status_labels=status_labels
         )
 
     finally:
@@ -208,13 +204,13 @@ def manager_work_orders():
 
 
 @work_order_bp.route("/work-orders/<int:work_order_id>/status", methods=["POST"])
-@login_required
+@permission_required("work_orders.view", any_of=("work_orders.change_status", "work_orders.close"))
 def update_work_order_status_route(work_order_id):
 
-    if session.get("role") not in ["mechanic", "equipment_manager"]:
-        return "Forbidden", 403
-
     new_status = request.form.get("status")
+    required = "work_orders.close" if new_status == "closed" else "work_orders.change_status"
+    if not has_permission(required):
+        return "Forbidden", 403
 
     conn = get_connection()
     row = get_work_order_by_id(conn, work_order_id, company_id=g.company_id)

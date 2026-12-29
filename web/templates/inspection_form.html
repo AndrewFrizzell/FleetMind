@@ -61,6 +61,7 @@
                     </div>
                 {% endif %}
 
+                {% if has_permission("jobs.view") %}
                 <div class="form-group">
                     <label for="job_id">Jobs</label>
 
@@ -79,6 +80,7 @@
                         {% endfor %}
                     </select>
                 </div>
+                {% endif %}
 
                 <h2>Checklist</h2>
 

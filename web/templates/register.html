@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>FleetMind | Create a free FleetMind account</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+    <body>
+        <div class="container">
+            <div class="card">
+                <h1>Create a free FleetMind account</h1>
+                {% include "partials/flag.html" %}
+                <form method="post" action="{{ url_for('auth.register') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <label for="name">Name</label>
+                    <input id="name" name="name" autocomplete="name" maxlength="100" required>
+                    <label for="email">Email</label>
+                    <input id="email" type="email" name="email" autocomplete="email" maxlength="254" required>
+                    <label for="password">Password (15 to 256 characters)</label>
+                    <input id="password" type="password" name="password" autocomplete="new-password" minlength="15" maxlength="256" required>
+                    <label for="confirm_password">Confirm password</label>
+                    <input id="confirm_password" type="password" name="confirm_password" autocomplete="new-password" required>
+                    <button type="submit">Create account</button>
+                </form>
+                <p><a href="{{ url_for('auth.login') }}">Back to login</a></p>
+            </div>
+        </div>
+    </body>
+</html>

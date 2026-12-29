@@ -15,6 +15,7 @@
             </div>
         </div>
 
+        {% if (has_permission("inspections.view_own") or has_permission("inspections.view_all")) %}
         <div class="card">
             <h2>My Open Inspections</h2>
 
@@ -36,15 +37,19 @@
                                 </a>
                             </td>
                             <td>
+                                {% if has_permission("machines.view") %}
                                 {{ inspection.unit_number }} -
                                 {{ inspection.make }} {{ inspection.model }}
+                                {% endif %}
                             </td>
                             <td>{{ inspection.inspection_date }}</td>
                             <td>{{ inspection.opening_meter }}</td>
                             <td>
+                                {% if has_permission("machines.view") and has_permission("inspections.edit_open") %}
                                 <a href="{{ url_for('inspection.new_inspection', machine_id=inspection.machine_id) }}">
                                     update / close
                                 </a>
+                                {% endif %}
                             </td>
                         </tr>
                     {% endfor %}
@@ -53,7 +58,9 @@
                 <p>No open inspections.</p>
             {% endif %}
         </div>
+        {% endif %}
 
+        {% if has_permission("machines.view") and (has_permission("inspections.create") or has_permission("inspections.edit_open")) %}
         <div class="card">
             <h2>Machines Available to Inspect</h2>
 
@@ -90,14 +97,14 @@
                             <td>{{ machine.current_meter_reading }}</td>
                             <td>
                                 {% if machine.open_inspection_id %}
-                                    Open by {{ machine.open_operator_name }}
+                                    In use
                                 {% else %}
                                     Available 
                                 {% endif %}
                             </td>
                             <td>
                                 {% if machine.open_inspection_id %}
-                                    {% if machine.open_operator_id == user.user_id %}
+                                    {% if machine.open_operator_id == user.user_id and has_permission("inspections.edit_open") %}
                                         <a href="{{ url_for('inspection.new_inspection', machine_id=machine.machine_id) }}">
                                             Update / Close
                                         </a>
@@ -106,7 +113,7 @@
                                             View
                                         </a>
                                     {% endif %}
-                                {% else %}
+                                {% elif has_permission("inspections.create") %}
                                     <a href="{{ url_for('inspection.new_inspection', machine_id=machine.machine_id) }}">
                                         Inspect
                                     </a>
@@ -119,11 +126,13 @@
                 <p>No machines available.</p>
             {% endif %}
         </div>
+        {% endif %}
 
+        {% if (has_permission("inspections.view_own") or has_permission("inspections.view_all")) %}
         <div class="card">
             <h2>My Recent Inspections</h2>
 
-            {% if recent_insepctions and recent_inspections|length > 0 %}
+            {% if recent_inspections and recent_inspections|length > 0 %}
                 <table>
                     <tr>
                         <th>Inspection</th>
@@ -133,7 +142,7 @@
                         <th>Date</th>
                     </tr>
 
-                    {% for inspection in recent_inspection %}
+                    {% for inspection in recent_inspections %}
                         <tr>
                             <td>{{ inspection.inspection_id }}</td>
                             <td>
@@ -142,7 +151,7 @@
                             </td>
                             <td>{{ inspection.status }}</td>
                             <td>{{ "Yes" if inspection.passed == 1 else "No" }}</td>
-                            <td>{{ inspeciton.inspection_date }}</td>
+                            <td>{{ inspection.inspection_date }}</td>
                         </tr>
                     {% endfor %}
                 </table>
@@ -150,6 +159,7 @@
                 <p>No recent inspections.</p>
             {% endif %}
         </div>
+        {% endif %}
 
     </div>
     </body>

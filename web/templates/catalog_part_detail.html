@@ -99,6 +99,7 @@
             </div>           
         </div>
 
+        {% if has_permission("machines.view") %}
         <div class="card">
             <div class="card-header">
                 <div>
@@ -205,7 +206,9 @@
                 </div>
             {% endif %}
         </div>
+        {% endif %}
 
+        {% if has_permission("machines.view") and has_permission("work_orders.view") %}
         <div class="card">
             <div class="card-header">
                 <div>
@@ -296,6 +299,7 @@
                 </div>
             {% endif %}
         </div>
+        {% endif %}
 
         <div class="card danger-zone">
             <div>

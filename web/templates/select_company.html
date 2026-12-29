@@ -20,6 +20,7 @@
                     </select>
                     <button type="submit">Continue</button>
                 </form>
+                <a href="{{ url_for('auth.join_company') }}">Join a company</a>
                 <form method="post" action="{{ url_for('auth.logout') }}">
                     <button type="submit" class="danger">Logout</button>
                 </form>

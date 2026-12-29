@@ -23,6 +23,7 @@
             <p><strong>Status:</strong> {{ "Active" if job.active == 1 else "Inactive" }}</p>
         </div>
 
+        {% if has_permission("machines.view") and has_permission("jobs.assign_machines") %}
         <div class="card">
             <h2>Assign Machine</h2>
 
@@ -68,7 +69,9 @@
                 </button>
             </form>
         </div>
+        {% endif %}
 
+        {% if has_permission("machines.view") %}
         <div class="card">
             <h2>Machines on Job</h2>
 
@@ -94,11 +97,14 @@
                             <td>{{ machine.operational_state }}</td>
                             <td>{{ machine.current_meter_reading }}</td>
                             <td>
+                                {% if can_inspect(machine.open_operator_id) %}
                                 <a href="{{ url_for('inspection.new_inspection', machine_id=machine.machine_id) }}">
                                     Inspect
                                 </a>
+                                {% endif %}
                             </td>
                             <td>
+                                {% if has_permission("jobs.assign_machines") %}
                                 <form method="POST"
                                     action="{{ url_for('job.remove_machine_from_job_route', job_id=job.job_id) }}">
                                     <input type="hidden" name="machine_id" value="{{ machine.machine_id }}">
@@ -106,6 +112,7 @@
                                         Remove
                                     </button>
                                 </form>
+                                {% endif %}
                             </td>
                         </tr>
                     {% endfor %}
@@ -114,7 +121,9 @@
                 <p>No machines assigned to this job yet.</p>
             {% endif %}
         </div>
+        {% endif %}
 
+         {% if has_permission("work_orders.view") %}
          <div class="card">
             <h2>Open Work Orders on Job</h2>
 
@@ -137,8 +146,10 @@
                                 </a>
                             </td>
                             <td>
+                                {% if has_permission("machines.view") %}
                                 {{ wo.unit_number }} -
                                 {{ wo.make }} {{ wo.model }}
+                                {% endif %}
                             </td>
                             <td>{{ wo.status }}</td>
                             <td>{{ wo.priority }}</td>
@@ -151,7 +162,9 @@
                 <p>No open work orders for this job.</p>
             {% endif %}
         </div>
+         {% endif %}
 
+        {% if has_permission("inspections.view_all") %}
         <div class="card">
             <h2>Recent Inspections on Job</h2>
             {% if recent_inspections and recent_inspections|length > 0 %}
@@ -174,8 +187,10 @@
                                 </a>
                             </td>
                             <td>
+                                {% if has_permission("machines.view") %}
                                 {{ inspection.unit_number }} -
                                 {{ inspection.make }} {{ inspection.model }}
+                                {% endif %}
                             </td>
                             <td>
                                 {{ inspection.operator_name }}
@@ -199,7 +214,9 @@
                 <p>No recent inspections for this job.</p>
             {% endif %}
         </div>
+        {% endif %}
 
+        {% if has_permission("jobs.comment") %}
         <div class="card">
             <h2>Add Job Comment</h2>
 
@@ -219,6 +236,7 @@
                 </button>
             </form>
         </div>
+        {% endif %}
 
         <div class="card">
             <h2>Job Timeline</h2>

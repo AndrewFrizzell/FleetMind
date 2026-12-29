@@ -4,7 +4,7 @@ from functools import wraps
 from flask import g, redirect, render_template, session, url_for
 
 from fleetmind_db import get_connection
-from logic_mods.company import require_member
+from logic_mods.company import get_company_user_permissions, require_member
 from logic_mods.users import get_active_account
 
 
@@ -35,8 +35,44 @@ def login_required(view_func):
             except ValueError:
                 session.pop("company_id", None)
                 return render_template("access_status.html"), 403
+            permissions = get_company_user_permissions(
+                conn, membership["company_user_id"], company_id=membership["company_id"]
+            )
+        g.permissions = frozenset(row["permission_key"] for row in permissions)
         g.membership = membership
         g.company_id = membership["company_id"]
         return view_func(*args, **kwargs)
 
     return wrapper
+
+
+def has_permission(key):
+    """Only the current request's validated membership can supply a grant."""
+    return key in g.get("permissions", ())
+
+
+def can_inspect(open_operator_id):
+    if not has_permission("machines.view"):
+        return False
+    if open_operator_id is None:
+        return has_permission("inspections.create")
+    return open_operator_id == session["user_id"] and has_permission("inspections.edit_open")
+
+
+def permission_required(*keys, any_of=()):
+    """Require every named key plus at least one key from any_of, if supplied."""
+    def decorate(view_func):
+        @wraps(view_func)
+        @login_required
+        def wrapper(*args, **kwargs):
+            if not keys and not any_of:
+                return "Forbidden", 403
+            if not all(has_permission(key) for key in keys):
+                return "Forbidden", 403
+            if any_of and not any(has_permission(key) for key in any_of):
+                return "Forbidden", 403
+            return view_func(*args, **kwargs)
+
+        return wrapper
+
+    return decorate

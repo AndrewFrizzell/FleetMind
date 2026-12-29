@@ -56,9 +56,11 @@
                             <td>{{ part.note or "" }}</td>
 
                            <td>
+                                {% if has_permission("parts.edit") %}
                                 <a href="{{ url_for('part.manage_part_request', work_order_part_id=part.work_order_part_id) }}">
                                     manage
                                 </a>
+                                {% endif %}
                             </td>
                         </tr>
                     {% endfor %}

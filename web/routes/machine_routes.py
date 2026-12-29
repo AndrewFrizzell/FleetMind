@@ -12,7 +12,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import login_required
+from routes.auth_helpers import has_permission, permission_required
 
 from logic_mods.machines import (
     get_all_machines,
@@ -39,7 +39,7 @@ machine_bp = Blueprint("machine", __name__)
 
 
 @machine_bp.route("/machines")
-@login_required
+@permission_required("machines.view")
 def machines():
     conn = get_connection()
     machines = get_all_machines(conn, company_id=g.company_id)
@@ -53,7 +53,7 @@ def machines():
 
 
 @machine_bp.route("/machines/<int:machine_id>")
-@login_required
+@permission_required("machines.view")
 def machine_profile(machine_id):
 
     conn = get_connection()
@@ -66,10 +66,15 @@ def machine_profile(machine_id):
         conn.close()
         return "Machine not found", 404
 
-    open_work_orders = get_open_work_orders_for_machine(conn, machine_id, company_id=g.company_id)
-    recent_inspections = get_recent_inspections_for_machine(conn, machine_id, company_id=g.company_id)
-    machine_checklist = get_machine_checklist(conn, machine_id, company_id=g.company_id)
-    maintenance_schedules = get_maintenance_schedules_for_machine(conn, machine_id, company_id=g.company_id)
+    open_work_orders = []
+    if has_permission("work_orders.view"):
+        open_work_orders = get_open_work_orders_for_machine(conn, machine_id, company_id=g.company_id)
+    recent_inspections = []
+    if has_permission("inspections.view_all"):
+        recent_inspections = get_recent_inspections_for_machine(conn, machine_id, company_id=g.company_id)
+    maintenance_schedules = []
+    if has_permission("maintenance.view"):
+        maintenance_schedules = get_maintenance_schedules_for_machine(conn, machine_id, company_id=g.company_id)
     conn.close()
 
     return render_template(
@@ -78,17 +83,14 @@ def machine_profile(machine_id):
         machine=machine,
         open_work_orders=open_work_orders,
         recent_inspections=recent_inspections,
-        machine_checklist=machine_checklist,
         open_faults=open_faults,
         maintenance_schedules=maintenance_schedules
     )
 
 
 @machine_bp.route("/manager/machines/add", methods=["GET", "POST"])
-@login_required
+@permission_required("machines.view", "machines.create")
 def add_machine():
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     if request.method == "POST":
         unit_number = request.form.get("unit_number") or ""
@@ -157,10 +159,8 @@ def add_machine():
     return render_template("add_machine.html", user=session)
 
 @machine_bp.route("/manager/machines/<int:machine_id>/checklist", methods=["GET"])
-@login_required
+@permission_required("machines.view", "checklists.manage")
 def manage_machine_checklist(machine_id):
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
     if get_machine_by_id(conn, machine_id, company_id=g.company_id) is None:
@@ -182,10 +182,8 @@ def manage_machine_checklist(machine_id):
 
 
 @machine_bp.route("/manager/machines/<int:machine_id>/checklist/add", methods=["POST"])
-@login_required
+@permission_required("machines.view", "checklists.manage")
 def add_machine_checklist_item(machine_id):
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     selected_item_ids = request.form.getlist("master_item_ids")
     new_item_name = request.form.get("new_item_name", "").strip()
@@ -223,10 +221,8 @@ def add_machine_checklist_item(machine_id):
     return redirect(url_for("machine.manage_machine_checklist", machine_id=machine_id))
 
 @machine_bp.route("/manager/machine-checklist/remove", methods=["POST"])
-@login_required
+@permission_required("machines.view", "checklists.manage")
 def remove_machine_checklist_item():
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     machine_checklist_item_id = request.form.get("machine_checklist_item_id")
     machine_id = request.form.get("machine_id")
@@ -243,11 +239,8 @@ def remove_machine_checklist_item():
 
 
 @machine_bp.route("/machines/<int:machine_id>/maintenance/add", methods=["GET", "POST"])
-@login_required
+@permission_required("machines.view", "maintenance.view", "maintenance.create")
 def add_machine_maintenance_schedule(machine_id):
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
     machine = get_machine_by_id(conn, machine_id, company_id=g.company_id)

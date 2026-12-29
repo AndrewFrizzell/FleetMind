@@ -6,6 +6,7 @@ sys.path.append(os.path.dirname(__file__))
 
 from flask import Flask
 
+from routes.auth_helpers import can_inspect, has_permission
 from routes.auth_routes import (
     auth_bp
 )
@@ -46,6 +47,7 @@ from routes.company_admin import(
 
 
 app = Flask(__name__)
+app.jinja_env.globals.update(has_permission=has_permission, can_inspect=can_inspect)
 app.secret_key = os.environ.get("FLEETMIND_SECRET_KEY") or os.urandom(32)
 
 app.register_blueprint(auth_bp)

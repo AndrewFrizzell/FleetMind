@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from werkzeug.security import generate_password_hash
 
 import fleetmind_db
+from seed import USERS, seed_permissions
 from web.app import app
 
 
@@ -56,6 +58,22 @@ class CompanyRouteTests(unittest.TestCase):
             INSERT INTO Part (company_id, name) VALUES (11, 'North part'), (22, 'South part');
             INSERT INTO WorkOrderPart (work_order_id, description) VALUES (1, 'North item'), (2, 'South item');
         """)
+
+        seed_permissions(self.conn.cursor())
+        for membership, demo in ((1, 0), (2, 0), (3, 3), (4, 2), (5, 1)):
+            keys = USERS[demo].get('permissions')
+            if keys is None:
+                keys = [row[0] for row in self.conn.execute('SELECT permission_key FROM Permission')]
+            self.grant(membership, *keys)
+        for membership in (6, 7):
+            self.grant(membership, 'machines.view')
+
+    def grant(self, membership, *keys):
+        self.conn.executemany("""
+            INSERT OR IGNORE INTO CompanyUserPermission (company_user_id, permission_id)
+            SELECT ?, permission_id FROM Permission WHERE permission_key = ?
+        """, [(membership, key) for key in keys])
+        self.conn.commit()
 
     def login(self, user=1):
         response = self.client.post('/login', data={'email': f'{user}@test.invalid', 'password': 'test'})
@@ -134,6 +152,61 @@ class CompanyRouteTests(unittest.TestCase):
         self.assertEqual(self.login(7), '/dashboard')
         self.assertEqual(self.client.post('/select-company', data={'company_id': 22}).status_code, 403)
 
+    def test_company_admin_counts_follow_selected_membership(self):
+        self.change("UPDATE CompanyUser SET active=0 WHERE company_id=11 AND user_id=4")
+        self.change("UPDATE User SET active=0 WHERE user_id=5")
+        self.change("""
+            INSERT INTO CompanyUser (company_id, user_id, membership_status)
+            VALUES (11, 2, 'pending'), (11, 6, 'rejected')
+        """)
+        self.grant(6, 'company.settings')
+        self.grant(7, 'company.settings', 'users.manage')
+        self.login(7)
+        for selected, other, name, status, counts in (
+            (11, 22, 'North', 'Trial', (5, 3, 2, 1)),
+            (22, 11, 'South', 'Active', (2, 2, 0, 0))
+        ):
+            with self.subTest(company=selected):
+                self.client.post('/select-company', data={'company_id': selected})
+                page = self.client.get(f'/company-admin/?company_id={other}')
+                self.assertEqual(page.status_code, 200)
+                html = page.get_data(as_text=True)
+                self.assertIn(f'<h1>{name}</h1>', html)
+                self.assertIn(f'<strong>Subscription:</strong> {status}', html)
+                self.assertIn('href="/company-admin/users"', html)
+                cards = re.findall(r'<h3>([^<]+)</h3>\s*<p>(\d+)</p>', html)
+                self.assertEqual(dict(cards), dict(zip(
+                    ('Total Members', 'Active Members', 'Disabled Members', 'Pending Requests'),
+                    map(str, counts)
+                )))
+                users = self.client.get(f'/company-admin/users?company_id={other}')
+                self.assertEqual(users.status_code, 200)
+                self.assertEqual(users.data.count(b'<td>Yes</td>'), counts[1])
+                self.assertEqual(b'1@test.invalid' in users.data, selected == 11)
+
+    def test_admin_navigation_and_counts_require_separate_grants(self):
+        self.login(7)
+        self.client.post('/select-company', data={'company_id': 11})
+        nav = self.client.get('/dashboard').data
+        self.assertIn(b'href="/company-admin/users"', nav)
+        self.assertNotIn(b'href="/company-admin/"', nav)
+        self.assertEqual(self.client.get('/company-admin/').status_code, 403)
+        self.grant(6, 'company.settings')
+        self.assertIn(b'View Company Users', self.client.get('/company-admin/').data)
+        self.change("""
+            DELETE FROM CompanyUserPermission WHERE company_user_id=6 AND permission_id IN
+                (SELECT permission_id FROM Permission WHERE permission_key='users.manage')
+        """)
+        with patch('routes.company_admin.get_company_member_counts') as counts:
+            page = self.client.get('/company-admin/')
+            counts.assert_not_called()
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'href="/company-admin/"', page.data)
+        self.assertIn(b'<h1>North</h1>', page.data)
+        self.assertNotIn(b'summary-grid', page.data)
+        self.assertNotIn(b'/company-admin/users', page.data)
+        self.assertEqual(self.client.get('/company-admin/users').status_code, 403)
+
     def test_role_and_permission_refresh(self):
         self.login(7)
         self.client.post('/select-company', data={'company_id': 11})
@@ -145,6 +218,8 @@ class CompanyRouteTests(unittest.TestCase):
         self.change("UPDATE Permission SET active=0 WHERE permission_key='users.manage'")
         self.assertEqual(self.client.get('/company-admin/users').status_code, 403)
         self.change("UPDATE User SET role='operator' WHERE user_id=1")
+        self.assertEqual(self.client.get('/manager/parts').status_code, 200)
+        self.change("UPDATE Permission SET active=0 WHERE permission_key IN ('parts.view','work_orders.close')")
         self.assertEqual(self.client.get('/manager/parts').status_code, 403)
         self.assertEqual(self.client.post('/work-orders/1/status', data={'status': 'closed'}).status_code, 403)
 
@@ -275,6 +350,151 @@ class CompanyRouteTests(unittest.TestCase):
             self.assertNotEqual(before, list(self.conn.iterdump()), path)
             with self.client.session_transaction() as session:
                 self.assertEqual(session['company_id'], 11)
+
+
+    def test_no_grants_deny_every_operational_route(self):
+        self.login()
+        self.change('DELETE FROM CompanyUserPermission WHERE company_user_id=1')
+        before = list(self.conn.iterdump())
+        for rule in app.url_map.iter_rules():
+            if rule.endpoint.startswith('auth.') or rule.endpoint in ('static', 'dashboard.dashboard'):
+                continue
+            path = rule.build({key: 1 for key in rule.arguments})[1]
+            for method in rule.methods & {'GET', 'POST'}:
+                with self.subTest(path=path, method=method):
+                    self.assertEqual(self.client.open(path, method=method).status_code, 403)
+        page = self.client.get('/dashboard')
+        self.assertEqual(page.status_code, 200)
+        for content in (b'Work Order Summary', b'Mechanics', b'/machines', b'/company-admin/',
+                        b'/manager/', b'/inspections', b'/foreman/'):
+            self.assertNotIn(content, page.data)
+        self.assertEqual(before, list(self.conn.iterdump()))
+
+    def test_same_labels_and_live_grants(self):
+        self.change("UPDATE CompanyUser SET display_role='Supervisor' WHERE company_id=11")
+        self.login()
+        self.assertIn(b'/manager/machines/add', self.client.get('/machines').data)
+        self.login(7)  # Same company, account role and display label, different grants.
+        self.client.post('/select-company', data={'company_id': 11})
+        path = '/manager/machines/add'
+        self.assertNotIn(path.encode(), self.client.get('/machines').data)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.post(path, data={'unit_number': 'NEW'}).status_code, 403)
+        self.grant(6, 'machines.create')
+        self.assertEqual(self.client.get(path).status_code, 200)
+        self.client.post('/select-company', data={'company_id': 22})
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.client.post('/select-company', data={'company_id': 11})
+        self.change("""
+            DELETE FROM CompanyUserPermission WHERE company_user_id=6 AND permission_id IN
+            (SELECT permission_id FROM Permission WHERE permission_key='machines.create')
+        """)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertNotIn(path.encode(), self.client.get('/machines').data)
+        self.assertEqual(self.client.post(path, data={'unit_number': 'NEW'}).status_code, 403)
+
+    def test_work_order_actions_are_independent(self):
+        self.login(5)
+        actions = {
+            'work_orders.comment': ('comments/add', {'comment': 'Test'}, b'Add Comment'),
+            'work_orders.assign': ('assign-mechanic', {'mechanic_id': 4}, b'Assign Mechanic'),
+            'work_orders.change_status': ('status', {'status': 'in_progress'}, b'value="in_progress"'),
+            'work_orders.close': ('status', {'status': 'closed'}, b'value="closed"')
+        }
+        for key in actions:
+            self.change('DELETE FROM CompanyUserPermission WHERE company_user_id=5')
+            self.grant(5, 'work_orders.view', key)
+            page = self.client.get('/work-orders/1').data
+            before = list(self.conn.iterdump())
+            for other, (suffix, data, label) in actions.items():
+                if key != other:
+                    with self.subTest(granted=key, denied=other):
+                        self.assertNotIn(label, page)
+                        response = self.client.post('/work-orders/1/' + suffix, data=data)
+                        self.assertEqual(response.status_code, 403)
+                        self.assertEqual(before, list(self.conn.iterdump()))
+            suffix, data, label = actions[key]
+            self.assertIn(label, page)
+            self.check_write('/work-orders/1/' + suffix, data)
+
+    def test_assignment_eligibility_uses_current_company_grants(self):
+        self.login()
+        self.change("UPDATE CompanyUser SET display_role='Mechanic' WHERE company_user_id=5")
+        self.grant(3, 'work_orders.receive')
+        path = '/work-orders/1/assign-mechanic'
+        page = self.client.get('/work-orders/1').data
+        self.assertIn(b'User 3', page)
+        self.assertNotIn(b'User 5', page)
+        self.check_write(path, {'mechanic_id': 3})
+        self.assertEqual(self.client.post(path, data={'mechanic_id': 5}).status_code, 404)
+        self.change("UPDATE CompanyUser SET active=0 WHERE company_user_id=3")
+        page = self.client.get('/work-orders/1').data
+        self.assertIn(b'Assigned to:</strong> User 3', page)
+        selector = page.split(b'<select name="mechanic_id">')[1].split(b'</select>')[0]
+        self.assertNotIn(b'User 3', selector)
+        self.assertEqual(self.client.post(path, data={'mechanic_id': 3}).status_code, 404)
+        self.change("UPDATE Permission SET active=0 WHERE permission_key='work_orders.receive'")
+        self.assertEqual(self.client.post(path, data={'mechanic_id': 4}).status_code, 404)
+
+    def test_inspection_ownership_and_automatic_order(self):
+        self.login(5)
+        self.change("INSERT INTO Inspections (machine_id, operator_id, status) VALUES (1, 1, 'closed')")
+        self.assertEqual(self.client.get('/inspections/1').status_code, 200)
+        self.assertEqual(self.client.get('/inspections/3').status_code, 403)
+        self.assertNotIn(b'/inspections/3', self.client.get('/inspections').data)
+        self.assertNotIn(b'Recent Inspections', self.client.get('/machines/1').data)
+        self.assertEqual(self.client.post('/maintenance/1/create-work-order').status_code, 403)
+        self.check_write('/machines/1/inspect', {'opening_meter': 10, 'item_1': 'fail'})
+        self.assertEqual(self.conn.execute("""
+            SELECT count(*) FROM WorkOrder WHERE created_by=5 AND work_order_type='repair'
+        """).fetchone()[0], 1)
+        self.change("UPDATE Permission SET active=0 WHERE permission_key='inspections.edit_open'")
+        before = list(self.conn.iterdump())
+        self.assertNotIn(b'/machines/1/inspect', self.client.get('/machines/1').data)
+        self.assertEqual(self.client.get('/machines/1/inspect').status_code, 403)
+        self.assertEqual(self.client.post('/machines/1/inspect', data={'current_meter': 17}).status_code, 403)
+        self.assertEqual(before, list(self.conn.iterdump()))
+
+    def test_partial_grants_hide_related_data_and_deny_writes(self):
+        self.login(7)
+        self.client.post('/select-company', data={'company_id': 11})
+        page = self.client.get('/machines/1').data
+        for hidden in (b'North job', b'North service', b'Open Work Orders', b'checklist', b'/inspect'):
+            self.assertNotIn(hidden, page)
+        self.grant(6, 'work_orders.view', 'parts.view', 'parts.add', 'parts.edit', 'jobs.view', 'maintenance.view')
+        self.assertNotIn(b'Add Part', self.client.get('/work-orders/1').data)
+        self.assertNotIn(b'Create Work Order', self.client.get('/manager/maintenance').data)
+        self.assertNotIn(b'/assign-machine', self.client.get('/jobs/1').data)
+        before = list(self.conn.iterdump())
+        for path, data in (
+            ('/work-orders/1/parts/add', {'description': 'test'}),
+            ('/work-orders/1/parts/1/status', {'status': 'installed'}),
+            ('/part-requests/1', {'description': 'Test', 'status': 'ordered'}),
+            ('/manager/parts/add', {'name': 'test'}),
+            ('/manager/machines/1/checklist/add', {'new_item_name': 'test'}),
+            ('/maintenance/1/create-work-order', {}),
+            ('/jobs/1/assign-machine', {'machine_ids': [1]}),
+            ('/jobs/1/comments/add', {'comment': 'test'})
+        ):
+            self.assertEqual(self.client.post(path, data=data).status_code, 403, path)
+        self.assertEqual(before, list(self.conn.iterdump()))
+
+    def test_permission_migration_preserves_grants(self):
+        from migrate_permissions import migrate
+        from logic_mods.permissions import PERMISSIONS
+
+        self.change("UPDATE Permission SET active=0 WHERE permission_key='machines.view'")
+        self.change("INSERT INTO Permission (permission_key, name) VALUES ('custom', 'Custom')")
+        self.change("DELETE FROM CompanyUserPermission WHERE permission_id IN (SELECT permission_id FROM Permission WHERE permission_key='jobs.comment')")
+        self.change("DELETE FROM Permission WHERE permission_key='jobs.comment'")
+        grants = list(self.conn.execute('SELECT * FROM CompanyUserPermission'))
+        existing = list(self.conn.execute('SELECT * FROM Permission'))
+        self.assertEqual(migrate(fleetmind_db.DB_PATH), 1)
+        self.assertEqual(migrate(fleetmind_db.DB_PATH), 0)
+        self.assertEqual(grants, list(self.conn.execute('SELECT * FROM CompanyUserPermission')))
+        current = list(self.conn.execute('SELECT * FROM Permission'))
+        self.assertTrue(set(existing).issubset(current))
+        self.assertEqual(len(current), len(PERMISSIONS) + 1)
 
 
 if __name__ == '__main__':

@@ -10,7 +10,7 @@
 
         <div class="header">
             <div>
-                <h1>Inspetion #{{ inspection.inspection_id }}</h1>
+                <h1>Inspection #{{ inspection.inspection_id }}</h1>
                 {% include "partials/navbar.html" %}
             </div>
         </div>
@@ -27,12 +27,15 @@
             <p><strong>Closing Meter:</strong> {{ inspection.closing_meter or "N/A"}}</p>
 
             <p><strong>Operator:</strong> {{ inspection.operator_name }}</p>
+            {% if has_permission("jobs.view") %}
             <p><strong>Job:</strong> {{ inspection.job_name or "No job selected" }}</p>
+            {% endif %}
 
             <p><strong>Notes:</strong></p>
             <p>{{ inspection.notes or "No notes." }}</p>
         </div>
 
+        {% if has_permission("machines.view") %}
         <div class="card">
             <h2>Machine</h2>
 
@@ -46,6 +49,7 @@
             <p><strong>Type:</strong> {{ inspection.type }}</p>
             <p><strong>Serial:</strong> {{ inspection.serial_number }}</p>
         </div>
+        {% endif %}
 
         <div class="card">
             <h2>Checklist Results</h2>

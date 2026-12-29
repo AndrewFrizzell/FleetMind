@@ -32,11 +32,13 @@
                     {% for item in schedules %}
                         <tr>
                             <td>
+                                {% if has_permission("machines.view") %}
                                 <a href="{{ url_for('machine.machine_profile', machine_id=item.machine_id) }}">
                                     {{ item.unit_number }}
                                 </a>
                                 <br>
                                 <span class="muted">{{ item.make }} {{ item.model }}</span>
+                                {% endif %}
                             </td>
 
                             <td>
@@ -79,14 +81,20 @@
 
                             <td>
                                 {% if item.open_work_order_id %}
+                                    {% if has_permission("work_orders.view") %}
                                     <a href="{{ url_for('work_order.work_order_detail', work_order_id=item.open_work_order_id) }}">
                                         WO #{{ item.open_work_order_id }} Open
                                     </a>
+                                    {% else %}
+                                        Work order open
+                                    {% endif %}
                                 {% else %}
+                                    {% if has_permission("work_orders.view") and has_permission("work_orders.create") %}
                                     <form method="POST"
                                           action="{{ url_for('maintenance.create_maintenance_work_order_route', maintenance_id=item.maintenance_id) }}">
                                         <button type="submit">Create Work Order</button>
                                     </form>
+                                    {% endif %}
                                 {% endif %}
                             </td>
                         </tr>

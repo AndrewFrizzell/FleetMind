@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <title>Company User | FleetMind</title>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div>
+                <h1>Company User</h1>
+                {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
+                <a href="{{ url_for('company_admin.users') }}">Back to Company Users</a>
+            </div>
+        </div>
+        <div class="card">
+            <h2>{{ target.name }} {% if target.user_id == owner %}(Company owner){% endif %}</h2>
+            <p class="card-subtitle">{{ target.email }} · {{ g.membership.company_name }}</p>
+            <p>{{ target.membership_status|title }}
+                {% if not target.account_active %} · Account disabled
+                {% elif not target.active and target.membership_status == "approved" %} · Membership disabled{% endif %}
+            </p>
+            {% if not actions %}
+                <p class="muted">This membership is read-only.</p>
+            {% else %}
+                <form method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    {% if "approve" in actions %}<button name="action" value="approve">Approve</button>{% endif %}
+                    {% if "reject" in actions %}<button class="danger" name="action" value="reject">Reject</button>{% endif %}
+                    {% if "disable" in actions %}<button class="danger" name="action" value="disable">Deactivate</button>{% endif %}
+                    {% if "enable" in actions %}<button name="action" value="enable">Activate with saved permissions</button>{% endif %}
+                </form>
+            {% endif %}
+        </div>
+        {% if "profile" in actions %}
+            <div class="card">
+                <h2>Employee details</h2>
+                <form method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <label for="employee">Employee ID</label>
+                    <input id="employee" name="company_employee_id" maxlength="100" value="{{ target.company_employee_id or '' }}">
+                    {% if edit_role %}
+                        <label for="role">Display role</label>
+                        <input id="role" name="display_role" list="roles" maxlength="100" value="{{ target.display_role or '' }}">
+                        <datalist id="roles">
+                            {% for role in roles %}<option value="{{ role }}"></option>{% endfor %}
+                        </datalist>
+                    {% endif %}
+                    <button name="action" value="profile">Save details</button>
+                </form>
+            </div>
+        {% endif %}
+        {% if target.membership_status == "approved" and edit_role %}
+            <div class="card">
+                <h2>Individual permissions</h2>
+                <form method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    {% for feature, items in groups.items() %}
+                        <h3>{{ feature }}</h3>
+                        {% for item in items %}
+                            <label style="display:block; margin-bottom:8px;">
+                                <input type="checkbox" name="permission_ids" value="{{ item.permission_id }}"
+                                    {% if item.permission_id in assigned %}checked{% endif %}
+                                    {% if "permissions" not in actions or item.permission_id not in allowed %}disabled{% endif %}>
+                                {% if item.permission_key == "roles.manage" %}
+                                    Manage individual permissions and display roles
+                                {% else %}
+                                    {{ item.name }}{% if item.description %} – {{ item.description }}{% endif %}
+                                {% endif %}
+                            </label>
+                        {% endfor %}
+                        <hr>
+                    {% endfor %}
+                    {% if "permissions" in actions %}
+                        <input type="hidden" name="revision" value="{{ revision }}">
+                        <button name="action" value="permissions">Save permissions</button>
+                    {% endif %}
+                </form>
+            </div>
+        {% endif %}
+    </div>
+</body>
+</html>

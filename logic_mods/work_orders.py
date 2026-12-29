@@ -1,3 +1,4 @@
+from logic_mods.users import get_mechanics
 from logic_mods.company import (
     company_write,
     require_machine,
@@ -343,7 +344,8 @@ def get_work_order_status_counts(conn, *, company_id):
 
 @company_write
 def assign_work_order_mechanic(conn, work_order_id, mechanic_id, *, company_id):
-    require_member(conn, company_id, mechanic_id)
+    if not any(row["user_id"] == mechanic_id for row in get_mechanics(conn, company_id=company_id)):
+        raise ValueError("Employee is not eligible for this assignment.")
     require_work_order(conn, company_id, work_order_id)
     cur = conn.cursor()
 

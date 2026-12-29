@@ -138,6 +138,7 @@
                 <br>
 
 
+                {% if has_permission("parts.change_status") %}
                 <div class="form-group">
                     <label for="status">
                         <strong>Status</strong>
@@ -177,6 +178,9 @@
                         </option>
                     </select>
                 </div>
+                {% else %}
+                    <p>Status {{ part.status }}</p>
+                {% endif %}
 
                 <br>
 
@@ -409,6 +413,7 @@
                     </form>
 
 
+                    {% if has_permission("parts.add") and has_permission("parts.catalog_create") %}
                     <hr>
 
                     <div class="empty-state">
@@ -425,6 +430,7 @@
                         </a>
 
                     </div>
+                    {% endif %}
 
 
                 {% else %}
@@ -436,12 +442,14 @@
                             for this machine yet.
                         </p>
 
+                        {% if has_permission("parts.add") and has_permission("parts.catalog_create") %}
                         <a href="{{ url_for(
                             'part.add_catalog_part',
                             work_order_part_id=part.work_order_part_id
                         ) }}">
                             Create First Catalog Part
                         </a>
+                        {% endif %}
 
                     </div>
 

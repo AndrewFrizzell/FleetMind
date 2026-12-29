@@ -480,7 +480,32 @@ def normalized_identifier(column):
                     THEN NULL ELSE {column} END"""
 
 
+def create_management_tables(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS CompanyOwner (
+            company_id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            FOREIGN KEY (company_id, user_id) REFERENCES CompanyUser(company_id, user_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS PermissionChange (
+            change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            actor_user_id INTEGER NOT NULL,
+            target_user_id INTEGER NOT NULL,
+            permission_key TEXT NOT NULL,
+            action TEXT NOT NULL CHECK (action IN ('grant', 'revoke')),
+            changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (company_id, actor_user_id) REFERENCES CompanyUser(company_id, user_id),
+            FOREIGN KEY (company_id, target_user_id) REFERENCES CompanyUser(company_id, user_id),
+            CHECK (actor_user_id != target_user_id)
+        )
+    """)
+
+
 def create_company_constraints(conn):
+    create_management_tables(conn)
     for table in OWNED_TABLES:
         conn.execute(f"""
             CREATE INDEX IF NOT EXISTS idx_{table}_company_id ON {table}(company_id)

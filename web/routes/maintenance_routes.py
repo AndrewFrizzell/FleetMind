@@ -10,7 +10,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import login_required
+from routes.auth_helpers import permission_required
 
 from logic_mods.maintenance import (
     get_maintenance_schedule_by_id,
@@ -21,11 +21,8 @@ from logic_mods.maintenance import (
 maintenance_bp = Blueprint("maintenance", __name__)
 
 @maintenance_bp.route("/manager/maintenance")
-@login_required
+@permission_required("maintenance.view")
 def manager_maintenance():
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
     schedules = get_all_maintenance_schedules(conn, company_id=g.company_id)
@@ -38,11 +35,8 @@ def manager_maintenance():
     )
 
 @maintenance_bp.route("/maintenance/<int:maintenance_id>/create-work-order", methods=["POST"])
-@login_required
+@permission_required("maintenance.view", "work_orders.view", "work_orders.create")
 def create_maintenance_work_order_route(maintenance_id):
-
-    if session.get("role") != "equipment_manager":
-        return "Forbidden", 403
 
     conn = get_connection()
 

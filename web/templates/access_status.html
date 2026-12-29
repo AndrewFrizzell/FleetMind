@@ -12,6 +12,8 @@
                 <h1>Company access unavailable</h1>
                 <p>You are signed in to FleetMind. To open company records, you need an approved,
                     active membership in a company with a trial or active subscription.</p>
+                {% if pending %}<p>Pending approval ({{ pending }})</p>{% endif %}
+                <p><a href="{{ url_for('auth.join_company') }}">Join a company</a></p>
                 <p>Contact your company administrator if you need access.</p>
                 <p><a href="{{ url_for('auth.select_company') }}">Check available companies</a></p>
                 <form method="post" action="{{ url_for('auth.logout') }}">

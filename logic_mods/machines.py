@@ -170,7 +170,10 @@ def get_machine_by_id(conn, machine_id, *, company_id):
             m.current_meter_reading,
             m.current_job_id,
             j.name AS job_name,
-            j.location AS job_location
+            j.location AS job_location,
+            (SELECT i.operator_id FROM Inspections i
+             WHERE i.machine_id = m.machine_id AND i.status = 'open'
+             ORDER BY i.inspection_date DESC LIMIT 1) AS open_operator_id
         FROM Machine m
         LEFT JOIN Job j ON m.current_job_id = j.job_id AND j.company_id = m.company_id
         WHERE m.company_id = ?

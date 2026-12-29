@@ -31,7 +31,7 @@
             <p>{{ work_order.notes }}</p>
         </div>
 
-        {% if user.role == "equipment_manager" %}
+        {% if has_permission("work_orders.assign") %}
             <div class="card">
                 <h2>Assign Mechanic</h2>
 
@@ -56,6 +56,7 @@
             </div>
         {% endif %}
 
+        {% if (has_permission("work_orders.change_status") or has_permission("work_orders.close")) %}
         <div class="card">
             <h2>Work Order Status</h2>
 
@@ -63,65 +64,16 @@
                 action="{{ url_for('work_order.update_work_order_status_route', work_order_id=work_order.work_order_id) }}">
                 <select name="status">
 
-                    {% if user.role == "equipment_manager" %}
-                        <option value="open"
-                            {% if work_order.status == "open" %}selected{% endif %}>
-                            Open
-                        </option>
-
-                        <option value="assigned"
-                            {% if work_order.status == "assigned" %}selected{% endif %}>
-                            Assigned
-                        </option>
-
-                        <option value="in_progress"
-                            {% if work_order.status == "in_progress" %}selected{% endif %}>
-                            In Progress
-                        </option>
-
-                        <option value="waiting_on_parts"
-                            {% if work_order.status == "waiting_on_parts" %}selected{% endif %}>
-                            Waiting On Parts
-                        </option>
-
-                        <option value="repair_complete"
-                            {% if work_order.status == "repair_complete" %}selected{% endif %}>
-                            Repair Complete
-                        </option>
-
-                        <option value="closed"
-                            {% if work_order.status == "closed" %}selected{% endif %}>
-                            Closed
-                        </option>
+                    {% if has_permission("work_orders.change_status") %}
+                        {% for status in ["open", "assigned", "in_progress", "waiting_on_parts", "repair_complete"] %}
+                            <option value="{{ status }}" {% if work_order.status == status %}selected{% endif %}>
+                                {{ status|replace("_", " ")|title }}
+                            </option>
+                        {% endfor %}
                     {% endif %}
-
-                    {% if user.role == "mechanic" %}
-                        <option value="assigned"
-                            {% if work_order.status == "assigned" %}selected{% endif %}>
-                            Assigned
-                        </option>
-
-                        <option value="in_progress"
-                            {% if work_order.status == "in_progress" %}selected{% endif %}>
-                            In Progress
-                        </option>
-
-                        <option value="waiting_on_parts"
-                            {% if work_order.status == "waiting_on_parts" %}selected{% endif %}>
-                            Waiting On Parts
-                        </option>
-
-                        <option value="repair_complete"
-                            {% if work_order.status == "repair_complete" %}selected{% endif %}>
-                            Repair Complete
-                        </option>
-                        <option value="assigned"
-                            {% if work_order.status == "assigned" %}selected{% endif %}>
-                            Assigned
-                        </option>
-                        
+                    {% if has_permission("work_orders.close") %}
+                        <option value="closed" {% if work_order.status == "closed" %}selected{% endif %}>Closed</option>
                     {% endif %}
-
                 </select>
 
                 <button type="submit">
@@ -130,7 +82,9 @@
 
             </form>
         </div>
+        {% endif %}
 
+        {% if has_permission("machines.view") %}
         <div class="card">
             <h2>Machine</h2>
 
@@ -149,6 +103,7 @@
                 </a>
             </p>
         </div>
+        {% endif %}
 
 
         {% if work_order.work_order_type == "repair" %}
@@ -165,7 +120,7 @@
                     <p>No linked machine fault.</p>
                 {% endif %}
             </div>
-        {% elif work_order.work_order_type == "maintenance" %}
+        {% elif work_order.work_order_type == "maintenance" and has_permission("maintenance.view") %}
             <div class="card">
                 <h2>Maintenance Schedule</h2>
 
@@ -213,6 +168,7 @@
                 <p>No timeline activity yet.</p>
             {% endif %}
 
+            {% if has_permission("work_orders.comment") %}
             <hr>
 
             <form method="POST" action="{{ url_for('work_order.add_work_order_comment_route', work_order_id=work_order.work_order_id) }}">
@@ -227,10 +183,12 @@
 
                 <button type="submit" class="primary">Add Comment</button>
             </form>
+            {% endif %}
 
             
         </div>
 
+        {% if has_permission("parts.view") %}
         <div class="card">
             <h2>Parts</h2>
 
@@ -251,6 +209,7 @@
                             <td>{{ part.description }}</td>
                             <td>{{ part.quantity }}</td>
                             <td>
+                                {% if has_permission("parts.change_status") %}
                                 <form method="POST" 
                                     action="{{ url_for('part.update_work_order_part_status_route', work_order_id=work_order.work_order_id, part_id=part.work_order_part_id) }}">
 
@@ -265,6 +224,9 @@
                                         update
                                     </button>
                                 </form>
+                                {% else %}
+                                    {{ part.status }}
+                                {% endif %}
                             </td>
                             <td>{{ part.note or "" }}</td>
                             <td>{{ part.created_at }}</td>
@@ -275,7 +237,9 @@
                 <p>No parts added yet.</p>
             {% endif %}
         </div>
+        {% endif %}
 
+        {% if has_permission("parts.view") and has_permission("parts.add") and has_permission("work_orders.change_status") %}
         <div class="card">
             <h2>Add Part</h2>
 
@@ -302,9 +266,11 @@
                 <br>
                 <select name="status" required>
                     <option value="needed">Needed</option>
+                    {% if has_permission("parts.change_status") %}
                     <option value="ordered">Ordered</option>
                     <option value="received">Received</option>
                     <option value="installed">Installed</option>
+                    {% endif %}
                 </select>
 
                 <br><br>
@@ -322,6 +288,7 @@
             </form>
         
         </div>
+        {% endif %}
 
 
     </div>   

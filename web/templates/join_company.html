@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>FleetMind | Join a company</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+    <body>
+        <div class="container">
+            <div class="card">
+                <h1>Join a company</h1>
+                <p>Each request needs approval. You can request membership in more than one company.</p>
+                {% if pending %}<p>Pending approval ({{ pending }})</p>{% endif %}
+                {% include "partials/flag.html" %}
+                <form method="post" action="{{ url_for('auth.join_company') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <label for="access_code">Company access code</label>
+                    <input id="access_code" type="password" name="access_code" autocomplete="off" maxlength="256" required>
+                    <button type="submit">Request membership</button>
+                </form>
+                <p><a href="{{ url_for('auth.home') }}">Back to FleetMind</a></p>
+            </div>
+        </div>
+    </body>
+</html>

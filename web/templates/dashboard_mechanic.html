@@ -10,9 +10,10 @@
             <div class="card">
                 <h1>Mechanic Dashboard</h1>
                 {% include "partials/navbar.html" %}
-                </form>
+
             </div>
             
+            {% if has_permission("work_orders.view") %}
             <div class="card">
                <h2>My Work Orders</h2>
 
@@ -36,10 +37,12 @@
                                 </td>
 
                                 <td>
+                                    {% if has_permission("machines.view") %}
                                     <a href="{{ url_for('machine.machine_profile', machine_id=wo.machine_id) }}">
                                         {{ wo.unit_number }}
                                     </a>
                                     -{{ wo.make }} {{ wo.model }}
+                                    {% endif %}
                                 </td>
 
                                 <td>{{ wo.status }}</td>
@@ -53,6 +56,7 @@
                     <p>No work orders assigned.</p>
                 {% endif %}  
             </div>
+            {% endif %}
         </div>
     </body>
 </html>

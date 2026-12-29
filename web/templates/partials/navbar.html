@@ -1,20 +1,39 @@
 <div class="topar">
     <div class="nav-left">
         <a href="{{ url_for('dashboard.dashboard') }}">Dashboard</a>
-        <a href="{{ url_for('machine.machines') }}">Machines</a>
-        <a href="{{ url_for('inspection.inspections') }}">Inspections</a>
-        {% if session["role"] == "equipment_manager" %}
+        {% if has_permission("machines.view") %}
+            <a href="{{ url_for('machine.machines') }}">Machines</a>
+        {% endif %}
+        {% if has_permission("inspections.view_own") or has_permission("inspections.view_all") %}
+            <a href="{{ url_for('inspection.inspections') }}">Inspections</a>
+        {% endif %}
+        {% if has_permission("jobs.view") and has_permission("jobs.create") %}
+            <a href="{{ url_for('job.foreman_add_job') }}">Create Job</a>
+        {% endif %}
+        {% if has_permission("work_orders.view") %}
             <a href="{{ url_for('work_order.manager_work_orders') }}">Work Orders</a>
+        {% endif %}
+        {% if has_permission("parts.view") %}
             <a href="{{ url_for('part.manager_parts') }}">Parts</a>
+            {% if has_permission("work_orders.view") and has_permission("machines.view") %}
+                <a href="{{ url_for('part.manager_part_request') }}">Part Requests</a>
+            {% endif %}
+        {% endif %}
+        {% if has_permission("maintenance.view") %}
             <a href="{{ url_for('maintenance.manager_maintenance') }}">Maintenance</a>
-            <a href="{{ url_for('part.manager_part_request') }}">Part Requests</a>
-            <a href="#">Mechanics</a>
+        {% endif %}
+        {% if has_permission("company.settings") %}
+            <a href="{{ url_for('company_admin.dashboard') }}">Company Admin</a>
+        {% endif %}
+        {% if has_permission("users.manage") %}
+            <a href="{{ url_for('company_admin.users') }}">Company Users</a>
         {% endif %}
     </div>
 
     <div class="nav-right">
         <a href="{{ url_for('auth.select_company') }}">{{ g.membership.company_name }}</a>
-        <span class="muted">{{ session["name"] }} ({{ session["role"] }})</span>
+        <a href="{{ url_for('auth.join_company') }}">Join a company</a>
+        <span class="muted">{{ session["name"] }} ({{ g.membership.display_role or session["role"] }})</span>
         <form method="POST" action="/logout">
             <button type="submit" class="danger">Logout</button>
         </form>

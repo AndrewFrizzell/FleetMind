@@ -20,7 +20,7 @@ class CompanyIsolationTests(unittest.TestCase):
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         create_tables(self.conn)
-        self.conn.execute("INSERT INTO Permission (permission_key, name) VALUES ('test', 'Test')")
+        self.conn.execute("INSERT INTO Permission (permission_key, name) VALUES ('work_orders.view', 'View'), ('work_orders.receive', 'Receive'), ('users.manage', 'Users'), ('company.settings', 'Settings'), ('roles.manage', 'Roles')")
         for number in (1, 2):
             self.populate(number)
 
@@ -39,7 +39,12 @@ class CompanyIsolationTests(unittest.TestCase):
             VALUES (?, ?, 'approved')
         """, (number * 11, number))
         conn.commit()
-        company.save_company_user_permissions(conn, number, [1], **scope)
+        conn.execute("INSERT INTO CompanyOwner VALUES (?, ?)", (number * 11, number))
+        conn.execute("""
+            INSERT INTO CompanyUserPermission (company_user_id, permission_id)
+            SELECT ?, permission_id FROM Permission
+        """, (number,))
+        conn.commit()
         users.check_in(conn, number, **scope)
         job = jobs.create_job(conn, name, 'Shop', number, **scope)
         jobs.add_job_event(conn, job, 'created', name, number, **scope)
@@ -134,8 +139,11 @@ class CompanyIsolationTests(unittest.TestCase):
         before = self.snapshot()
         for own, other in ((1, 2), (2, 1)):
             scope = {"company_id": own * 11}
+            for action in ("approve", "reject", "permissions"):
+                with self.assertRaises(LookupError):
+                    company.manage_company_user(self.conn, other, own, action, **scope)
+                self.assertEqual(self.snapshot(), before)
             for func, args in (
-                (company.approve_company_user, (other,)), (company.reject_company_user, (other,)),
                 (machines.update_machine_meter, (other, 500)),
                 (machines.remove_machine_from_job, (other,)),
                 (machines.update_machine_operational_state, (other, 'down')),
@@ -154,7 +162,7 @@ class CompanyIsolationTests(unittest.TestCase):
                     self.assertEqual(self.snapshot(), before)
 
             for func, args in (
-                (company.save_company_user_permissions, (other, [])),
+
                 (jobs.create_job, ('X', 'Y', other)),
                 (jobs.assign_machine_to_job, (own, other)), (jobs.assign_machine_to_job, (other, own)),
                 (jobs.add_job_event, (other, 'test', 'test', own)),
@@ -248,12 +256,12 @@ class CompanyIsolationTests(unittest.TestCase):
         conn.commit()
         self.assertFalse(company.get_pending_company_users(conn, 11))
         self.assertEqual(len(company.get_pending_company_users(conn, 22)), 1)
-        self.assertTrue(company.approve_company_user(conn, 3, company_id=22))
+        company.manage_company_user(conn, 3, 2, "approve", company_id=22)
         self.assertTrue(users.check_in(conn, 1, company_id=22))
         self.assertTrue(users.check_out(conn, 1, company_id=22))
         self.assertFalse(users.check_in(conn, 1, company_id=11))
         self.assertFalse(company.get_company_user_permissions(conn, 3, company_id=22))
-        self.assertTrue(company.reject_company_user(conn, 3, company_id=22))
+        company.manage_company_user(conn, 3, 2, "disable", company_id=22)
         self.assertTrue(company.get_company_user_permissions(conn, 1, company_id=11))
         self.assertTrue(users.get_user_by_id(conn, 1, company_id=11))
         self.assertIsNone(users.get_user_by_id(conn, 1, company_id=22))
@@ -309,6 +317,17 @@ class SeedIsolationTests(unittest.TestCase):
         keys = [p['permission_key'] for p in company.get_company_user_permissions(self.conn, 2, company_id=8)]
         self.assertNotIn('users.manage', keys)
         self.assertIn('machines.view', keys)
+
+    def test_reseed_preserves_revocation(self):
+        self.run_seed()
+        self.conn.execute("""
+            DELETE FROM CompanyUserPermission WHERE company_user_id=2 AND permission_id IN
+                (SELECT permission_id FROM Permission WHERE permission_key='inspections.create')
+        """)
+        self.conn.commit()
+        before = list(self.conn.execute('SELECT * FROM CompanyUserPermission'))
+        self.run_seed()
+        self.assertEqual(before, list(self.conn.execute('SELECT * FROM CompanyUserPermission')))
 
     def test_existing_email_does_not_grant_membership(self):
         self.conn.execute("""

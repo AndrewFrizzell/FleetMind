@@ -10,7 +10,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import login_required
+from routes.auth_helpers import has_permission, permission_required
 
 from logic_mods.jobs import (
     get_job_by_id,
@@ -33,7 +33,7 @@ from logic_mods.machines import (
 job_bp = Blueprint("job", __name__)
 
 @job_bp.route("/jobs/<int:job_id>")
-@login_required
+@permission_required("jobs.view")
 def job_detail(job_id):
 
     conn = get_connection()
@@ -44,11 +44,19 @@ def job_detail(job_id):
         conn.close()
         return "Job not found", 404
 
-    open_work_orders = get_open_work_orders_for_job(conn, job_id, company_id=g.company_id)
-    recent_inspections = get_recent_inspections_for_job(conn, job_id, company_id=g.company_id)
+    open_work_orders = []
+    if has_permission("work_orders.view"):
+        open_work_orders = get_open_work_orders_for_job(conn, job_id, company_id=g.company_id)
+    recent_inspections = []
+    if has_permission("inspections.view_all"):
+        recent_inspections = get_recent_inspections_for_job(conn, job_id, company_id=g.company_id)
     job_events = get_job_events(conn, job_id, company_id=g.company_id)
-    machines = get_machines_for_job(conn, job_id, company_id=g.company_id)
-    unassigned_machines = get_machines_available_for_job(conn, job_id, company_id=g.company_id)
+    machines = []
+    if has_permission("machines.view"):
+        machines = get_machines_for_job(conn, job_id, company_id=g.company_id)
+    unassigned_machines = []
+    if has_permission("jobs.assign_machines") and has_permission("machines.view"):
+        unassigned_machines = get_machines_available_for_job(conn, job_id, company_id=g.company_id)
 
     conn.close()
 
@@ -65,10 +73,8 @@ def job_detail(job_id):
 
 
 @job_bp.route("/foreman/jobs/add", methods=["GET", "POST"])
-@login_required
+@permission_required("jobs.view", "jobs.create")
 def foreman_add_job():
-    if session.get("role") != "foreman":
-        return "Forbidden", 403
 
     if request.method == "POST":
         name = request.form.get("name", "").strip()
@@ -100,11 +106,8 @@ def foreman_add_job():
 
 
 @job_bp.route("/jobs/<int:job_id>/assign-machine", methods=["POST"])
-@login_required
+@permission_required("jobs.view", "machines.view", "jobs.assign_machines")
 def assign_machine_to_job_route(job_id):
-
-    if session.get("role") != "foreman":
-        return "Forbidden", 403
 
     machine_ids = request.form.getlist("machine_ids")
 
@@ -150,10 +153,8 @@ def assign_machine_to_job_route(job_id):
 
 
 @job_bp.route("/jobs/<int:job_id>/remove-machine", methods=["POST"])
-@login_required
+@permission_required("jobs.view", "machines.view", "jobs.assign_machines")
 def remove_machine_from_job_route(job_id):
-    if session.get("role") != "foreman":
-        return "Forbidden", 403
 
     machine_id = request.form.get("machine_id")
 
@@ -194,10 +195,8 @@ def remove_machine_from_job_route(job_id):
 
 
 @job_bp.route("/jobs/<int:job_id>/comments/add", methods=["POST"])
-@login_required
+@permission_required("jobs.view", "jobs.comment")
 def add_job_comment_route(job_id):
-    if session.get("role") != "foreman":
-        return "Forbidden", 403
 
     comment = request.form.get("comment", "").strip()
 

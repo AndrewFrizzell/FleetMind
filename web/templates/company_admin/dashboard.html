@@ -11,7 +11,33 @@
         <div class="card">
             <h1>{{ company_user.company_name }}</h1>
             {% include "partials/navbar.html" %}
+            <p><strong>Subscription:</strong> {{ company_user.subscription_status|title }}</p>
         </div>
+
+        {% if has_permission("users.manage") %}
+            <div class="card">
+                <h2>Company Members</h2>
+                <div class="summary-grid">
+                    <div class="summary-card">
+                        <h3>Total Members</h3>
+                        <p>{{ member_counts.total }}</p>
+                    </div>
+                    <div class="summary-card">
+                        <h3>Active Members</h3>
+                        <p>{{ member_counts.active }}</p>
+                    </div>
+                    <div class="summary-card">
+                        <h3>Disabled Members</h3>
+                        <p>{{ member_counts.disabled }}</p>
+                    </div>
+                    <div class="summary-card">
+                        <h3>Pending Requests</h3>
+                        <p>{{ member_counts.pending }}</p>
+                    </div>
+                </div>
+                <p><a href="{{ url_for('company_admin.users') }}">View Company Users</a></p>
+            </div>
+        {% endif %}
     </div>
 </body>
 </html>

@@ -10,7 +10,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import login_required
+from routes.auth_helpers import can_inspect, has_permission, permission_required
 
 from logic_mods.inspections import (
     get_all_inspections,
@@ -39,7 +39,7 @@ inspection_bp = Blueprint("inspection", __name__)
 
 
 @inspection_bp.route("/machines/<int:machine_id>/inspect", methods=["GET", "POST"])
-@login_required
+@permission_required("machines.view", any_of=("inspections.create", "inspections.edit_open"))
 def new_inspection(machine_id):
     conn = get_connection()
 
@@ -49,16 +49,17 @@ def new_inspection(machine_id):
         conn.close()
         return "Machine not found", 404
 
-    checklist_items = get_machine_checklist(conn, machine_id, company_id=g.company_id)
-
-    jobs = get_active_jobs(conn, company_id=g.company_id)
-
     existing_inspection = get_open_inspection_for_machine(conn, machine_id, company_id=g.company_id)
 
-    if existing_inspection:
-        if existing_inspection["operator_id"] != session["user_id"]:
-            conn.close()
-            return "This machine already has an open inspection by another operator."
+    if not can_inspect(existing_inspection["operator_id"] if existing_inspection else None):
+        conn.close()
+        return "Forbidden", 403
+
+    checklist_items = get_machine_checklist(conn, machine_id, company_id=g.company_id)
+
+    jobs = []
+    if has_permission("jobs.view"):
+        jobs = get_active_jobs(conn, company_id=g.company_id)
 
     if request.method == "POST":
         notes = request.form.get("notes") or ""
@@ -96,6 +97,9 @@ def new_inspection(machine_id):
                 return redirect(url_for("inspection.new_inspection", machine_id=machine_id))
 
             job_id = request.form.get("job_id") or None
+            if job_id and not has_permission("jobs.view"):
+                conn.close()
+                return "Forbidden", 403
             if job_id and not any(str(job["job_id"]) == job_id for job in jobs):
                 conn.close()
                 return "Job not found", 404
@@ -201,11 +205,11 @@ def new_inspection(machine_id):
     )
 
 @inspection_bp.route("/inspections")
-@login_required
+@permission_required(any_of=("inspections.view_own", "inspections.view_all"))
 def inspections():
     conn = get_connection()
 
-    if session.get("role") == "operator":
+    if not has_permission("inspections.view_all"):
         inspections = get_inspections_by_user(conn, session["user_id"], company_id=g.company_id)
     else:
         inspections = get_all_inspections(conn, company_id=g.company_id)
@@ -219,7 +223,7 @@ def inspections():
     )
 
 @inspection_bp.route("/inspections/<int:inspection_id>")
-@login_required
+@permission_required(any_of=("inspections.view_own", "inspections.view_all"))
 def inspection_detail(inspection_id):
 
     conn = get_connection()
@@ -233,6 +237,10 @@ def inspection_detail(inspection_id):
     if inspection is None:
         conn.close()
         return "Inspection not found", 404
+
+    if not has_permission("inspections.view_all") and inspection["operator_id"] != session["user_id"]:
+        conn.close()
+        return "Forbidden", 403
 
     inspection_items = get_inspection_items(
         conn,

@@ -12,6 +12,7 @@
                 {% include "partials/navbar.html" %}
             </div>
            
+            {% if has_permission("work_orders.view") %}
             <div class="card">
                 <h2>Work Order Summary</h2>
 
@@ -48,7 +49,9 @@
 
                 </div>
             </div>
+            {% endif %}
             
+            {% if has_permission("work_orders.view") and has_permission("work_orders.assign") %}
             <div class="card">
                 <h2>Mechanics</h2>
 
@@ -65,7 +68,7 @@
                                 <td>{{ m.user_id }}</td>
                                 <td>{{ m.name }}</td>
                                 <td>{{ m.email }}</td>
-                                <td>{{ m.status }}</td>
+                                <td>{{ "Active" if m.active else "Inactive" }}</td>
                             </tr>
                         {% endfor %}
                     </table>
@@ -73,6 +76,7 @@
                     <p>No mechanics found.</p>
                 {% endif %}
             </div>
+            {% endif %}
             
         </div>      
     </body>

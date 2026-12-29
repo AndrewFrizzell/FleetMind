@@ -3,104 +3,7 @@ import sqlite3
 from werkzeug.security import generate_password_hash
 
 from fleetmind_db import create_tables, get_connection
-
-
-PERMISSIONS = [
-    (
-        "machines.view",
-        "View machines",
-        "View machines and machine profiles"
-    ),
-    (
-        "machines.create",
-        "Create machines",
-        "Add new machines"
-    ),
-    (
-        "machines.edit",
-        "Edit machines",
-        "Edit existing machine information"
-    ),
-
-    (
-        "inspections.create",
-        "Create inspections",
-        "Start and complete inspections"
-    ),
-    (
-        "inspections.view_all",
-        "View all inspections",
-        "View inspections completed by all users"
-    ),
-    (
-        "inspections.edit_open",
-        "Edit open inspections",
-        "Update an inspection while it is still open"
-    ),
-
-    (
-        "work_orders.view",
-        "View work orders",
-        "View work-order information"
-    ),
-    (
-        "work_orders.comment",
-        "Comment on work orders",
-        "Add comments to work orders"
-    ),
-    (
-        "work_orders.create",
-        "Create work orders",
-        "Create work orders manually"
-    ),
-    (
-        "work_orders.assign",
-        "Assign work orders",
-        "Assign work orders to mechanics"
-    ),
-    (
-        "work_orders.change_status",
-        "Change work-order status",
-        "Move work orders through the repair workflow"
-    ),
-    (
-        "work_orders.close",
-        "Close work orders",
-        "Approve and close completed work orders"
-    ),
-
-    (
-        "parts.view",
-        "View parts",
-        "View parts and inventory"
-    ),
-    (
-        "parts.add",
-        "Add parts",
-        "Add parts to inventory or work orders"
-    ),
-    (
-        "parts.edit",
-        "Edit parts",
-        "Edit part and inventory information"
-    ),
-
-    (
-        "users.manage",
-        "Manage users",
-        "Approve, disable, and edit company users"
-    ),
-    (
-        "roles.manage",
-        "Manage roles",
-        "Manage company role labels and presets"
-    ),
-    (
-        "company.settings",
-        "Manage company settings",
-        "Edit company-level settings"
-    ),
-]
+from logic_mods.permissions import PERMISSIONS
 
 
 USERS = [
@@ -111,7 +14,7 @@ USERS = [
         "role": "equipment_manager",
         "employee_id": "ADMIN-001",
         "display_role": "Administrator",
-        "all_permissions": True,
+        "permissions": [key for key, _, _ in PERMISSIONS if key != "work_orders.receive"],
     },
     {
         "name": "Test Operator",
@@ -124,6 +27,8 @@ USERS = [
             "machines.view",
             "inspections.create",
             "inspections.edit_open",
+            "inspections.view_own",
+            "jobs.view",
             "work_orders.view",
         ],
     },
@@ -142,6 +47,9 @@ USERS = [
             "work_orders.change_status",
             "parts.view",
             "parts.add",
+            "parts.change_status",
+            "work_orders.receive",
+            "maintenance.view",
         ],
     },
     {
@@ -157,6 +65,10 @@ USERS = [
             "work_orders.view",
             "work_orders.comment",
             "work_orders.create",
+            "jobs.view",
+            "jobs.create",
+            "jobs.assign_machines",
+            "jobs.comment",
         ],
     },
 ]
@@ -282,6 +194,7 @@ def seed_company_user(cursor, company_id, user_id, user_data):
         ),
     )
 
+    created = cursor.rowcount == 1
     cursor.execute(
         """
         SELECT company_user_id
@@ -302,7 +215,7 @@ def seed_company_user(cursor, company_id, user_id, user_data):
             f"Company membership could not be created for user {user_id}."
         )
 
-    return company_user["company_user_id"]
+    return company_user["company_user_id"], created
 
 
 def assign_permission(cursor, company_user_id, permission_key, *, company_id):
@@ -363,13 +276,15 @@ def seed_database():
         for user_data in USERS:
             user_id = seed_user(cursor, user_data, company_id=company_id)
 
-            company_user_id = seed_company_user(
+            company_user_id, created = seed_company_user(
                 cursor,
                 company_id,
                 user_id,
                 user_data,
             )
 
+            if not created:
+                continue  # Never restore revoked grants when reseeding.
             assign_user_permissions(
                 cursor,
                 company_user_id,

@@ -20,11 +20,13 @@
         <div class="card">
             <h2>Catalog Parts</h2>
 
+            {% if has_permission("parts.add") and has_permission("parts.catalog_create") and has_permission("machines.view") %}
             <p>
                 <a class="primary" href="{{ url_for('part.add_catalog_part') }}">
                     Add Catalog Part
                 </a>
             </p>
+            {% endif %}
 
             {% if parts and parts|length > 0 %}
                 <table>
@@ -35,7 +37,9 @@
                         <th>Manufacturer</th>
                         <th>Unit</th>
                         <th>Default Cost</th>
+                        {% if has_permission("machines.view") %}
                         <th>Compatible Serials</th>
+                        {% endif %}
                     </tr>
 
                     {% for part in parts %}
@@ -59,6 +63,7 @@
                                     N/A
                                 {% endif %}
                             </td>
+                            {% if has_permission("machines.view") %}
                             <td>
                                 {% if part.compatible_serials %}
                                     {% for serial in part.compatible_serials.split(",") %}
@@ -70,6 +75,7 @@
                                     </span>
                                 {% endif %}
                             </td>
+                            {% endif %}
                         </tr>
                     {% endfor %}
                 </table>

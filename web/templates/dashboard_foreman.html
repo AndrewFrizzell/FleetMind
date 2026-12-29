@@ -15,12 +15,15 @@
                 </div>
             </div>
 
+        {% if has_permission("jobs.view") %}
         <div class="card">
             <h2>My Jobs</h2>
 
+            {% if has_permission("jobs.create") %}
             <a href="{{ url_for('job.foreman_add_job') }}">
                 Create New Job
             </a>
+            {% endif %}
 
             {% if jobs and jobs|length > 0 %}
                 <table>
@@ -48,6 +51,7 @@
                 <p>No jobs assigned.</p>
             {% endif %}
         </div>
+        {% endif %}
            
     </body>
 </html>

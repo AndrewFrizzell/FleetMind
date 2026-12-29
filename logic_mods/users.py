@@ -78,22 +78,35 @@ def get_checked_in_users(conn, *, company_id):
     """, (company_id, company_id))
     return cur.fetchall()
 
-#get mechanics list 
-def get_mechanics(conn, *, company_id):
+def get_eligible_employees(conn, permission_keys, *, company_id):
+    """An employee must have all requested grants in this membership."""
+    keys = tuple(set(permission_keys))
+    if not keys:
+        return []
+    placeholders = ", ".join("?" for key in keys)
     cur = conn.cursor()
-    cur.execute("""
-        SELECT user_id, name, email, active
-        FROM User
-        WHERE active = 1 AND user_id IN (
-            SELECT cu.user_id FROM CompanyUser cu
-            JOIN Company c ON c.company_id = cu.company_id
-            WHERE cu.company_id = ? AND c.active = 1
-                AND cu.active = 1 AND cu.membership_status = 'approved'
-        )
-            AND role = 'mechanic'
-        ORDER BY name ASC
-    """, (company_id,))
+    cur.execute(f"""
+        SELECT u.user_id, u.name, u.email, u.active
+        FROM CompanyUser cu
+        JOIN Company c ON c.company_id = cu.company_id
+        JOIN User u ON u.user_id = cu.user_id
+        JOIN CompanyUserPermission cup ON cup.company_user_id = cu.company_user_id
+        JOIN Permission p ON p.permission_id = cup.permission_id
+        WHERE cu.company_id = ? AND cu.active = 1 AND cu.membership_status = 'approved'
+            AND c.active = 1 AND c.subscription_status IN ('trial', 'active')
+            AND u.active = 1 AND p.active = 1 AND p.permission_key IN ({placeholders})
+        GROUP BY u.user_id
+        HAVING COUNT(DISTINCT p.permission_key) = ?
+        ORDER BY u.name
+    """, (company_id, *keys, len(keys)))
     return cur.fetchall()
+
+
+def get_mechanics(conn, *, company_id):
+    return get_eligible_employees(
+        conn, ("work_orders.view", "work_orders.receive"), company_id=company_id
+    )
+
 
 def get_user_by_id(conn, user_id, *, company_id):
     cur = conn.cursor()
