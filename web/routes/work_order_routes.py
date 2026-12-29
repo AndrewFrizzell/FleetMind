@@ -1,4 +1,5 @@
 from flask import (
+    g,
     Blueprint,
     render_template,
     request,
@@ -20,7 +21,7 @@ from logic_mods.work_orders import (
     update_work_order_status,
     close_machine_fault_for_work_order,
     assign_work_order_mechanic,
-    
+
 )
 
 from logic_mods.machines import (
@@ -47,16 +48,16 @@ work_order_bp = Blueprint("work_order", __name__)
 def work_order_detail(work_order_id):
     conn = get_connection()
 
-    work_order = get_work_order_by_id(conn, work_order_id)
-    timeline = get_work_order_timeline(conn, work_order_id)
-    parts = get_work_order_parts(conn, work_order_id)
-    mechanics = get_mechanics(conn)
+    work_order = get_work_order_by_id(conn, work_order_id, company_id=g.company_id)
+    timeline = get_work_order_timeline(conn, work_order_id, company_id=g.company_id)
+    parts = get_work_order_parts(conn, work_order_id, company_id=g.company_id)
+    mechanics = get_mechanics(conn, company_id=g.company_id)
 
     conn.close()
 
     if work_order is None:
         return "Work order not found", 404
-    
+
     return render_template(
         "work_order_detail.html",
         user=session,
@@ -71,10 +72,9 @@ def work_order_detail(work_order_id):
 @login_required
 def assign_work_order_mechanic_route(work_order_id):
 
-
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     mechanic_id = request.form.get("mechanic_id")
 
     if not mechanic_id:
@@ -82,22 +82,25 @@ def assign_work_order_mechanic_route(work_order_id):
         return redirect(
             url_for("work_order.work_order_detail", work_order_id=work_order_id)
         )
-    
+
     conn = get_connection()
+    row = get_work_order_by_id(conn, work_order_id, company_id=g.company_id)
+    if row is None:
+        conn.close()
+        return "Work order not found", 404
+
+    mechanic = get_user_by_id(conn, mechanic_id, company_id=g.company_id)
+    if mechanic is None or mechanic["role"] != "mechanic":
+        conn.close()
+        return "Mechanic not found", 404
 
     try:
         assign_work_order_mechanic(
             conn,
             work_order_id,
-            int(mechanic_id)
+            int(mechanic_id),
+            company_id=g.company_id
         )
-
-
-        mechanic = get_user_by_id(
-            conn,
-            int(mechanic_id)
-        )
-        
 
         add_work_order_event(
             conn,
@@ -105,8 +108,8 @@ def assign_work_order_mechanic_route(work_order_id):
             "mechanic_assigned",
             f"Assigned to mechanic: {mechanic['name']}",
             session["user_id"],
+            company_id=g.company_id
         )
-
 
         flash("Mechanic assigned.")
 
@@ -133,14 +136,19 @@ def add_work_order_comment_route(work_order_id):
     if not comment:
         flash("Comment cannot be empty.")
         return redirect(url_for("work_order.work_order_detail", work_order_id=work_order_id))
-    
+
     conn = get_connection()
+    row = get_work_order_by_id(conn, work_order_id, company_id=g.company_id)
+    if row is None:
+        conn.close()
+        return "Work order not found", 404
 
     add_work_order_comment(
         conn,
         work_order_id,
         session["user_id"],
-        comment
+        comment,
+        company_id=g.company_id
     )
 
     conn.close()
@@ -155,11 +163,11 @@ def manager_work_orders():
     if session.get("role") != "equipment_manager":
         flash("you do not have permission to view that page.")
         return redirect(url_for("dashboard.dashboard"))
-    
+
     conn= get_connection()
 
     try:
-        work_orders = get_all_work_orders(conn)
+        work_orders = get_all_work_orders(conn, company_id=g.company_id)
 
         status_order = [
             "repair_complete",
@@ -194,7 +202,7 @@ def manager_work_orders():
             status_labels=status_labels,
             role=session.get("role")
         )
-    
+
     finally:
         conn.close()
 
@@ -205,16 +213,21 @@ def update_work_order_status_route(work_order_id):
 
     if session.get("role") not in ["mechanic", "equipment_manager"]:
         return "Forbidden", 403
-    
+
     new_status = request.form.get("status")
 
     conn = get_connection()
+    row = get_work_order_by_id(conn, work_order_id, company_id=g.company_id)
+    if row is None:
+        conn.close()
+        return "Work order not found", 404
 
     try:
         update_work_order_status(
             conn,
             work_order_id,
-            new_status
+            new_status,
+            company_id=g.company_id
         )
 
         add_work_order_event(
@@ -222,61 +235,47 @@ def update_work_order_status_route(work_order_id):
             work_order_id,
             "status_updated",
             f"Work order status changed to {new_status}.",
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         if new_status == "repair_complete":
-            cur = conn.cursor()
-            
-            cur.execute("""
-                SELECT 
+            machine_id = row["machine_id"]
+            if row["work_order_type"] == "repair":
+
+                close_machine_fault_for_work_order(
+                    conn,
+                    work_order_id,
+                    company_id=g.company_id
+                )
+                refresh_machine_operational_state(
+                    conn,
                     machine_id,
-                    work_order_type,
-                    maintenance_id
-                FROM WorkOrder
-                WHERE work_order_id = ?
-             """, (work_order_id,))
-            
-            row = cur.fetchone()
+                    company_id=g.company_id
+                )
+                add_work_order_event(
+                    conn,
+                    work_order_id,
+                    "repair_complete",
+                    "Repair marked complete. Linked fault closed and machine status refreshed.",
+                    session["user_id"],
+                    company_id=g.company_id
+                )
 
-            if row:
-                machine_id = row["machine_id"]
-
-                if row["work_order_type"] == "repair":
-                
-                    close_machine_fault_for_work_order(
-                        conn,
-                        work_order_id
-                    )
-
-                    refresh_machine_operational_state(
-                        conn,
-                        machine_id
-                    )
-
-                    add_work_order_event(
-                        conn,
-                        work_order_id,
-                        "repair_complete",
-                        "Repair marked complete. Linked fault closed and machine status refreshed.",
-                        session["user_id"]
-                    )
-                
-                elif row["work_order_type"] == "maintenance" and row["maintenance_id"]:
-
-                    complete_maintenance_schedule(
-                        conn,
-                        row["maintenance_id"]
-                    )
-
-                    add_work_order_event(
-                        conn,
-                        work_order_id,
-                        "maintenance_complete",
-                        "maintenance marked complete. Maintenance schedule was reset.",
-                        session["user_id"]
-                    )
-
+            elif row["work_order_type"] == "maintenance" and row["maintenance_id"]:
+                complete_maintenance_schedule(
+                    conn,
+                    row["maintenance_id"],
+                    company_id=g.company_id
+                )
+                add_work_order_event(
+                    conn,
+                    work_order_id,
+                    "maintenance_complete",
+                    "maintenance marked complete. Maintenance schedule was reset.",
+                    session["user_id"],
+                    company_id=g.company_id
+                )
         flash("Work order status updated.")
 
     except Exception as e:

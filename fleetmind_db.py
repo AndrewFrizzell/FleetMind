@@ -29,6 +29,7 @@ def create_tables(conn):
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS Job (
         job_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL REFERENCES Company(company_id),
         name TEXT NOT NULL,
         location TEXT,
         foreman_id INTEGER NOT NULL,
@@ -56,10 +57,11 @@ def create_tables(conn):
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS Machine (
         machine_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        unit_number TEXT UNIQUE NOT NULL,
+        company_id INTEGER NOT NULL REFERENCES Company(company_id),
+        unit_number TEXT NOT NULL,
         department TEXT NOT NULL,
-        serial_number TEXT UNIQUE,
-        vin_number TEXT UNIQUE,
+        serial_number TEXT,
+        vin_number TEXT,
         type TEXT NOT NULL,
         make TEXT,
         model TEXT,
@@ -75,6 +77,9 @@ def create_tables(conn):
         photo_url TEXT,
         current_job_id INTEGER,
         active INTEGER NOT NULL DEFAULT 1,
+        UNIQUE(company_id, unit_number),
+        UNIQUE(company_id, serial_number),
+        UNIQUE(company_id, vin_number),
         FOREIGN KEY (current_job_id) REFERENCES Job(job_id)
     );
     """)
@@ -83,9 +88,11 @@ def create_tables(conn):
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS MasterChecklistItem (
         item_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
+        company_id INTEGER NOT NULL REFERENCES Company(company_id),
+        name TEXT NOT NULL,
         description TEXT,
-        active INTEGER NOT NULL DEFAULT 1
+        active INTEGER NOT NULL DEFAULT 1,
+        UNIQUE(company_id, name)
     );
     """)
 
@@ -182,7 +189,7 @@ def create_tables(conn):
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         completed_at TEXT,
         work_order_type TEXT NOT NULL DEFAULT 'repair',
-        maintenance_id INTEGER,
+        maintenance_id INTEGER REFERENCES MaintenanceSchedule(maintenance_id),
         notes TEXT,
                    
 
@@ -225,6 +232,7 @@ def create_tables(conn):
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS UserShift (
         shift_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL REFERENCES Company(company_id),
         user_id INTEGER NOT NULL,
         check_in_at TEXT NOT NULL DEFAULT (datetime('now')),
         check_out_at TEXT,
@@ -254,8 +262,6 @@ def create_tables(conn):
         
     );
     """)
-
-    conn.commit()
 
     #work order parts table 
     cursor.execute("""
@@ -312,6 +318,7 @@ def create_tables(conn):
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS Part (
         part_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        company_id INTEGER NOT NULL REFERENCES Company(company_id),
         part_number TEXT,
         name TEXT NOT NULL,
         description TEXT,
@@ -415,6 +422,133 @@ def create_tables(conn):
     );
     """)
 
+    # Existing databases must be upgraded by the explicit migration.
+    if any(row[1] == "company_id" and row[3] for row in conn.execute("PRAGMA table_info(Machine)")):
+        create_company_constraints(conn)
+    conn.commit()
+
+
+OWNED_TABLES = ("Job", "Machine", "MasterChecklistItem", "Part", "UserShift")
+
+# Each expression evaluates the company of a row named NEW (or OLD).
+MACHINE_OWNER = "(SELECT company_id FROM Machine WHERE machine_id = NEW.machine_id)"
+ORDER_OWNER = """(SELECT m.company_id FROM WorkOrder w
+                  JOIN Machine m ON m.machine_id = w.machine_id
+                  WHERE w.work_order_id = NEW.work_order_id)"""
+OWNER_PATHS = {
+    **{table: "NEW.company_id" for table in OWNED_TABLES},
+    "JobEvent": "(SELECT company_id FROM Job WHERE job_id = NEW.job_id)",
+    "MachineChecklistItem": MACHINE_OWNER,
+    "Inspections": MACHINE_OWNER,
+    "InspectionItems": """(SELECT m.company_id FROM Inspections i
+                           JOIN Machine m ON m.machine_id = i.machine_id
+                           WHERE i.inspection_id = NEW.inspection_id)""",
+    "MachineFault": MACHINE_OWNER,
+    "MaintenanceSchedule": MACHINE_OWNER,
+    "WorkOrder": MACHINE_OWNER,
+    "WorkOrderComment": ORDER_OWNER,
+    "WorkOrderEvents": ORDER_OWNER,
+    "WorkOrderPart": ORDER_OWNER,
+    "PartMachineCompatibility": MACHINE_OWNER,
+    "CompanyUser": "NEW.company_id",
+    "CompanyUserPermission": """(SELECT company_id FROM CompanyUser
+                                WHERE company_user_id = NEW.company_user_id)"""
+}
+
+# Validate both ends of links that have two possible ownership paths.
+PART_OWNER = "(SELECT company_id FROM Part WHERE part_id = NEW.part_id)"
+INVALID_LINKS = {
+    "Machine": """NEW.current_job_id IS NOT NULL AND NEW.company_id IS NOT
+                  (SELECT company_id FROM Job WHERE job_id = NEW.current_job_id)""",
+    "Inspections": f"""NEW.job_id IS NOT NULL AND {MACHINE_OWNER} IS NOT
+                       (SELECT company_id FROM Job WHERE job_id = NEW.job_id)""",
+    "MachineChecklistItem": f"""{MACHINE_OWNER} IS NOT
+        (SELECT company_id FROM MasterChecklistItem WHERE item_id = NEW.master_item_id)""",
+    "PartMachineCompatibility": f"{MACHINE_OWNER} IS NOT {PART_OWNER}",
+    "WorkOrderPart": f"NEW.part_id IS NOT NULL AND {ORDER_OWNER} IS NOT {PART_OWNER}",
+    "MachineFault": """NEW.work_order_id IS NOT NULL AND NEW.machine_id IS NOT
+        (SELECT machine_id FROM WorkOrder WHERE work_order_id = NEW.work_order_id)""",
+    "MaintenanceSchedule": """NEW.open_work_order_id IS NOT NULL AND NEW.machine_id IS NOT
+        (SELECT machine_id FROM WorkOrder WHERE work_order_id = NEW.open_work_order_id)""",
+    "WorkOrder": """NEW.maintenance_id IS NOT NULL AND NEW.machine_id IS NOT
+        (SELECT machine_id FROM MaintenanceSchedule WHERE maintenance_id = NEW.maintenance_id)"""
+}
+
+
+def normalized_identifier(column):
+    return f"""CASE WHEN trim({column}, char(9,10,11,12,13,32)) = ''
+                    THEN NULL ELSE {column} END"""
+
+
+def create_company_constraints(conn):
+    for table in OWNED_TABLES:
+        conn.execute(f"""
+            CREATE INDEX IF NOT EXISTS idx_{table}_company_id ON {table}(company_id)
+        """)
+
+    for table, owner in OWNER_PATHS.items():
+        # Prevent moving a parent and implicitly moving its historical children.
+        old_owner = owner.replace("NEW.", "OLD.")
+        conn.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS preserve_{table}_company
+            BEFORE UPDATE ON {table}
+            WHEN NEW.rowid IS NOT OLD.rowid OR {owner} IS NOT {old_owner}
+            BEGIN
+                SELECT RAISE(ABORT, 'Cannot change record identity or company ownership');
+            END
+        """)
+
+        # INSERT OR REPLACE bypasses UPDATE triggers. Check explicit IDs too.
+        existing_owner = owner.replace("NEW.", "existing.")
+        conflict = f"{existing_owner} IS NOT {owner}"
+        if table in ("WorkOrder", "MaintenanceSchedule"):
+            conflict = "existing.machine_id IS NOT NEW.machine_id"
+        conn.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS protect_{table}_replacement
+            BEFORE INSERT ON {table}
+            WHEN EXISTS (
+                SELECT 1 FROM {table} AS existing WHERE existing.rowid = NEW.rowid
+                  AND ({conflict})
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'Cannot replace another company record');
+            END
+        """)
+
+    for table, invalid in INVALID_LINKS.items():
+        for event in ("INSERT", "UPDATE"):
+            conn.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS validate_{table}_{event}
+                BEFORE {event} ON {table}
+                WHEN {invalid}
+                BEGIN
+                    SELECT RAISE(ABORT, 'Incompatible {table} relationship');
+                END
+            """)
+
+    for table in ("WorkOrder", "MaintenanceSchedule"):
+        conn.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS preserve_{table}_machine
+            BEFORE UPDATE OF machine_id ON {table}
+            WHEN NEW.machine_id IS NOT OLD.machine_id
+            BEGIN
+                SELECT RAISE(ABORT, 'Cannot move historical machine records');
+            END
+        """)
+
+    for event in ("INSERT", "UPDATE"):
+        conn.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS normalize_machine_{event}
+            AFTER {event} ON Machine
+            WHEN NEW.serial_number IS NOT {normalized_identifier("NEW.serial_number")}
+              OR NEW.vin_number IS NOT {normalized_identifier("NEW.vin_number")}
+            BEGIN
+                UPDATE Machine
+                SET serial_number = {normalized_identifier("NEW.serial_number")},
+                    vin_number = {normalized_identifier("NEW.vin_number")}
+                WHERE machine_id = NEW.machine_id;
+            END
+        """)
 
 
 if __name__ == "__main__":

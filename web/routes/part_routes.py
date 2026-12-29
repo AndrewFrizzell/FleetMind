@@ -1,4 +1,5 @@
 from flask import (
+    g,
     Blueprint,
     render_template,
     redirect,
@@ -26,6 +27,7 @@ from logic_mods.parts import (
 )
 
 from logic_mods.work_orders import (
+    get_work_order_by_id,
     add_work_order_event,
     update_work_order_status
 )
@@ -50,13 +52,9 @@ part_bp = Blueprint("part", __name__)
 @login_required
 def add_work_order_part_route(work_order_id):
 
-    print("ADD PART ROUTE HIT")
-    print("WORK ORDER ID:", work_order_id)
-    print("FORM:", request.form)
-
     if session.get("role") not in ["mechanic", "equipment_manager"]:
         return "Forbidden", 403
-    
+
     part_number = request.form.get("part_number", "").strip()
     description = request.form.get("description", "").strip()
     quantity = request.form.get("quantity") or 1
@@ -71,8 +69,12 @@ def add_work_order_part_route(work_order_id):
                 work_order_id=work_order_id
             )
         )
-    
+
     conn = get_connection()
+
+    if get_work_order_by_id(conn, work_order_id, company_id=g.company_id) is None:
+        conn.close()
+        return "Work order not found", 404
 
     try:
         add_work_order_part(
@@ -83,13 +85,15 @@ def add_work_order_part_route(work_order_id):
             float(quantity),
             status,
             note,
-            part_id=None
+            part_id=None,
+            company_id=g.company_id
         )
 
         update_work_order_status(
             conn,
             work_order_id,
-            "waiting_on_parts"
+            "waiting_on_parts",
+            company_id=g.company_id
         )
 
         add_work_order_event(
@@ -97,7 +101,8 @@ def add_work_order_part_route(work_order_id):
             work_order_id,
             "part_added",
             f"Part requested: {description} | Qty: {quantity} | Status: {status}",
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         flash("Part request added. Work order moved to Waiting on Parts.")
@@ -109,7 +114,6 @@ def add_work_order_part_route(work_order_id):
 
     finally:
         conn.close()
-
 
     return redirect(
         url_for(
@@ -125,22 +129,26 @@ def update_work_order_part_status_route(work_order_id, part_id):
 
     if session.get("role") not in ["mechanic", "equipment_manager"]:
         return "Forbidden", 403
-    
+
     status = request.form.get("status")
 
     if status not in ["needed", "ordered", "received", "installed"]:
         flash("Invalid part status.")
         return redirect(url_for("work_order.work_order_detail", work_order_id=work_order_id))
-    
+
     conn = get_connection()
+
+    part = get_work_order_part_by_id(conn, part_id, company_id=g.company_id)
+    if part is None or part["work_order_id"] != work_order_id:
+        conn.close()
+        return "Part request not found", 404
 
     update_work_order_part_status(
         conn,
         part_id,
-        status
+        status,
+        company_id=g.company_id
     )
-
-    part = get_work_order_part_by_id(conn, part_id)
 
     part_label = part["part_number"] or part["description"]
 
@@ -149,7 +157,8 @@ def update_work_order_part_status_route(work_order_id, part_id):
         work_order_id,
         "part_status_updated",
         f"Part {part_label} status updated to {status}.",
-        session["user_id"]
+        session["user_id"],
+        company_id=g.company_id
     )
 
     conn.close()
@@ -164,10 +173,10 @@ def manager_parts():
 
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
 
-    parts = get_all_parts(conn)
+    parts = get_all_parts(conn, company_id=g.company_id)
 
     conn.close()
 
@@ -180,12 +189,12 @@ def manager_parts():
 @part_bp.route("/manager/part-requests")
 @login_required
 def manager_part_request():
-    
+
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
-    part_request = get_open_part_requests(conn)
+    part_request = get_open_part_requests(conn, company_id=g.company_id)
     conn.close()
 
     return render_template(
@@ -200,28 +209,29 @@ def manage_part_request(work_order_part_id):
 
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
-    part = get_work_order_part_by_id(conn, work_order_part_id)
-   
+    part = get_work_order_part_by_id(conn, work_order_part_id, company_id=g.company_id)
+
     if part is None:
         conn.close()
         return "Part request not found.", 404
-    
+
     catalog_parts = get_parts_for_machine(
         conn,
-        part["machine_id"]
+        part["machine_id"],
+        company_id=g.company_id
     )
-    
+
     linked_part = None
 
     if part["part_id"]:
         linked_part = get_part_by_id(
             conn,
-            part["part_id"]
+            part["part_id"],
+            company_id=g.company_id
         )
 
-    
     if request.method == "POST":
         part_number = (request.form.get("part_number") or "").strip()
         description = (request.form.get("description") or "").strip()
@@ -233,7 +243,7 @@ def manage_part_request(work_order_part_id):
             conn.close()
             flash("Description is required.")
             return redirect(url_for("part.manage_part_request", work_order_part_id=work_order_part_id))
-        
+
         update_work_order_part_details(
             conn,
             work_order_part_id,
@@ -241,7 +251,8 @@ def manage_part_request(work_order_part_id):
             description,
             float(quantity),
             status,
-            note
+            note,
+            company_id=g.company_id
         )
 
         add_work_order_event(
@@ -249,14 +260,15 @@ def manage_part_request(work_order_part_id):
             part["work_order_id"],
             "part_request_updated",
             f"Part request updated: {description} | status: {status}",
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         flash("Part request update.")
         conn.close()
 
         return redirect(url_for("work_order.work_order_detail", work_order_id=part["work_order_id"]))
-    
+
     conn.close()
 
     return render_template(
@@ -273,9 +285,9 @@ def add_catalog_part():
 
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
-    
+
     try:
         work_order_part_id = request.values.get(
             "work_order_part_id",
@@ -288,18 +300,20 @@ def add_catalog_part():
         if work_order_part_id:
             request_part = get_work_order_part_by_id(
                 conn,
-                work_order_part_id
+                work_order_part_id,
+                company_id=g.company_id
             )
 
-            if request_part:
-                originating_machine = get_machine_by_id(
-                    conn,
-                    request_part["machine_id"]
-                )
+            if request_part is None:
+                return "Part request not found", 404
+            originating_machine = get_machine_by_id(
+                conn,
+                request_part["machine_id"],
+                company_id=g.company_id
+            )
 
-        machines = get_all_machines(conn)
+        machines = get_all_machines(conn, company_id=g.company_id)
 
-    
         if request.method == "POST":
             part_number = (request.form.get("part_number") or "").strip()
             name = (request.form.get("name") or "").strip()
@@ -315,12 +329,16 @@ def add_catalog_part():
             if not name:
                 flash("Part name is required.")
                 return redirect(url_for("part.add_catalog_part", work_order_part_id=work_order_part_id))
-            
+
             if originating_machine:
                 originating_machine_id = originating_machine["machine_id"]
 
                 if originating_machine_id not in machine_ids:
                     machine_ids.append(originating_machine_id)
+
+            available_ids = {machine["machine_id"] for machine in machines}
+            if not set(machine_ids).issubset(available_ids):
+                return "Machine not found", 404
 
             part_id = create_part(
                 conn,
@@ -333,13 +351,15 @@ def add_catalog_part():
                     float(default_cost)
                     if default_cost
                     else None
-                    )
-                )
+                ),
+                company_id=g.company_id
+            )
 
             add_part_machine_compatibilities(
                 conn,
                 part_id,
-                machine_ids
+                machine_ids,
+                company_id=g.company_id
             )
 
             conn.commit()
@@ -353,11 +373,11 @@ def add_catalog_part():
                         work_order_part_id=work_order_part_id
                     )
                 )
-            
+
             return redirect(
                 url_for("part.manager_parts")
             )
-        
+
         return render_template(
             "add_catalog_part.html",
             user=session,
@@ -366,7 +386,7 @@ def add_catalog_part():
             originating_machine=originating_machine,
             machines=machines
         )
-    
+
     except ValueError:
         conn.rollback()
         flash("Default cost must be a valid number.", "error")
@@ -377,7 +397,7 @@ def add_catalog_part():
                 work_order_part_id=work_order_part_id
             )
         )
-    
+
     except Exception as e:
         conn.rollback()
         flash(f"Error adding catalog part: {e}", "error")
@@ -388,7 +408,7 @@ def add_catalog_part():
                 work_order_part_id=work_order_part_id
             )
         )
-    
+
     finally:
         conn.close()
 
@@ -401,7 +421,7 @@ def link_catalog_part_route(work_order_part_id):
 
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     catalog_part_id = request.form.get("catalog_part_id")
 
     if not catalog_part_id:
@@ -412,26 +432,27 @@ def link_catalog_part_route(work_order_part_id):
                 work_order_part_id=work_order_part_id
             )
         )
-    
+
     conn = get_connection()
 
     try:
         part_request = get_work_order_part_by_id(
             conn,
-            work_order_part_id
+            work_order_part_id,
+            company_id=g.company_id
         )
         if part_request is None:
             return "Part request not found", 404
-        
+
+        linked_part = get_part_by_id(conn, catalog_part_id, company_id=g.company_id)
+        if linked_part is None:
+            return "Catalog part not found", 404
+
         link_catalog_part_to_request(
             conn,
             work_order_part_id,
-            int(catalog_part_id)
-        )
-
-        linked_part = get_part_by_id(
-            conn,
-            int(catalog_part_id)
+            int(catalog_part_id),
+            company_id=g.company_id
         )
 
         add_work_order_event(
@@ -443,7 +464,8 @@ def link_catalog_part_route(work_order_part_id):
                 f"{linked_part['part_number'] or 'No part number'} "
                 f"-{linked_part['name']}"
             ),
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         flash("Catalog part linked.")
@@ -468,18 +490,18 @@ def link_catalog_part_route(work_order_part_id):
 def catalog_part_detail(part_id):
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
 
     try:
-        catalog_part = get_catalog_part_by_id(conn, part_id)
+        catalog_part = get_catalog_part_by_id(conn, part_id, company_id=g.company_id)
 
         if catalog_part is None:
             return "Part not found.", 404
-        
-        compatible_machines = get_compatible_machines_for_part(conn, part_id)
 
-        request_history = get_part_request_history(conn, part_id)
+        compatible_machines = get_compatible_machines_for_part(conn, part_id, company_id=g.company_id)
+
+        request_history = get_part_request_history(conn, part_id, company_id=g.company_id)
 
         return render_template(
             "catalog_part_detail.html",
@@ -487,6 +509,6 @@ def catalog_part_detail(part_id):
             compatible_machines=compatible_machines,
             request_history=request_history
         )
-    
+
     finally:
         conn.close()

@@ -1,4 +1,5 @@
 from flask import (
+    g,
     Blueprint,
     render_template,
     request,
@@ -24,6 +25,7 @@ from logic_mods.jobs import (
 )
 
 from logic_mods.machines import (
+    get_machine_by_id,
     remove_machine_from_job,
     get_machine_unit_number
 )
@@ -36,17 +38,17 @@ def job_detail(job_id):
 
     conn = get_connection()
 
-    job = get_job_by_id(conn, job_id)
+    job = get_job_by_id(conn, job_id, company_id=g.company_id)
 
     if job is None:
         conn.close()
         return "Job not found", 404
-    
-    open_work_orders = get_open_work_orders_for_job(conn, job_id)
-    recent_inspections = get_recent_inspections_for_job(conn, job_id)
-    job_events = get_job_events(conn, job_id)
-    machines = get_machines_for_job(conn, job_id)
-    unassigned_machines = get_machines_available_for_job(conn, job_id)
+
+    open_work_orders = get_open_work_orders_for_job(conn, job_id, company_id=g.company_id)
+    recent_inspections = get_recent_inspections_for_job(conn, job_id, company_id=g.company_id)
+    job_events = get_job_events(conn, job_id, company_id=g.company_id)
+    machines = get_machines_for_job(conn, job_id, company_id=g.company_id)
+    unassigned_machines = get_machines_available_for_job(conn, job_id, company_id=g.company_id)
 
     conn.close()
 
@@ -67,11 +69,11 @@ def job_detail(job_id):
 def foreman_add_job():
     if session.get("role") != "foreman":
         return "Forbidden", 403
-    
+
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         location = request.form.get("location", "").strip()
-    
+
         if not name:
             flash("Job name is required.")
             return redirect(url_for("job.foreman_add_job"))
@@ -82,7 +84,8 @@ def foreman_add_job():
             conn,
             name,
             location,
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         conn.close()
@@ -102,24 +105,31 @@ def assign_machine_to_job_route(job_id):
 
     if session.get("role") != "foreman":
         return "Forbidden", 403
-    
+
     machine_ids = request.form.getlist("machine_ids")
-    
+
     if not machine_ids:
         flash("Select at least one machine.")
         return redirect(url_for("job.job_detail", job_id=job_id))
-    
+
     conn = get_connection()
+    if get_job_by_id(conn, job_id, company_id=g.company_id) is None:
+        conn.close()
+        return "Job not found", 404
+    for machine_id in machine_ids:
+        if get_machine_by_id(conn, machine_id, company_id=g.company_id) is None:
+            conn.close()
+            return "Machine not found", 404
 
     try:
         for machine_id in machine_ids:
-            unit_number =  get_machine_unit_number(conn, int(machine_id))
-
+            unit_number = get_machine_unit_number(conn, int(machine_id), company_id=g.company_id)
 
             assign_machine_to_job(
                 conn,
                 int(machine_id),
-                job_id
+                job_id,
+                company_id=g.company_id
             )
 
             add_job_event(
@@ -127,13 +137,12 @@ def assign_machine_to_job_route(job_id):
                 job_id,
                 "machine_assigned",
                 f"Machine #{unit_number} was assigned to this job.",
-                session["user_id"]
+                session["user_id"],
+                company_id=g.company_id
             )
 
         flash("Machines assigned to job.")
 
-
-    
     finally:
         conn.close()
 
@@ -145,28 +154,37 @@ def assign_machine_to_job_route(job_id):
 def remove_machine_from_job_route(job_id):
     if session.get("role") != "foreman":
         return "Forbidden", 403
-    
+
     machine_id = request.form.get("machine_id")
 
     if not machine_id:
         flash("Missing machine.")
         return redirect(url_for("job.job_detail", job_id=job_id))
-    
+
     conn = get_connection()
+    if get_job_by_id(conn, job_id, company_id=g.company_id) is None:
+        conn.close()
+        return "Job not found", 404
+    machine = get_machine_by_id(conn, machine_id, company_id=g.company_id)
+    if machine is None or machine["current_job_id"] != job_id:
+        conn.close()
+        return "Machine not found for job", 404
 
     remove_machine_from_job(
         conn,
-        int(machine_id)
+        int(machine_id),
+        company_id=g.company_id
     )
 
-    unit_number = get_machine_unit_number(conn, int(machine_id))
+    unit_number = get_machine_unit_number(conn, int(machine_id), company_id=g.company_id)
 
     add_job_event(
         conn,
         job_id,
         "machine_removed",
         f"Machine #{unit_number} was removed from this job.",
-        session["user_id"]
+        session["user_id"],
+        company_id=g.company_id
     )
 
     conn.close()
@@ -186,15 +204,19 @@ def add_job_comment_route(job_id):
     if not comment:
         flash("Comment cannot be empty.")
         return redirect(url_for("job.job_detail", job_id=job_id))
-    
+
     conn = get_connection()
+    if get_job_by_id(conn, job_id, company_id=g.company_id) is None:
+        conn.close()
+        return "Job not found", 404
 
     add_job_event(
         conn,
         job_id,
         "foreman_comment",
         comment,
-        session["user_id"]
+        session["user_id"],
+        company_id=g.company_id
     )
 
     conn.close()

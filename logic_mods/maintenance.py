@@ -1,3 +1,10 @@
+from logic_mods.company import (
+    company_write,
+    require_machine,
+    require_member
+)
+
+@company_write
 def create_machine_schedule(
         conn,
         machine_id,
@@ -6,8 +13,10 @@ def create_machine_schedule(
         interval_type,
         interval_value,
         last_completed_meter=None,
-        last_completed_date=None
+        last_completed_date=None,
+        *, company_id
 ):
+    require_machine(conn, company_id, machine_id)
     cur = conn.cursor()
 
     next_due_meter = None
@@ -29,9 +38,10 @@ def create_machine_schedule(
             next_due_date,
             enabled
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        SELECT machine_id, ?, ?, ?, ?, ?, ?, ?, ?, 1
+        FROM Machine
+        WHERE company_id = ? AND machine_id = ?
     """, (
-        machine_id,
         name,
         description,
         interval_type,
@@ -40,12 +50,13 @@ def create_machine_schedule(
         last_completed_date,
         next_due_meter,
         next_due_date,
+        company_id,
+        machine_id
     ))
 
-    conn.commit()
     return cur.lastrowid
 
-def get_maintenance_schedules_for_machine(conn, machine_id):
+def get_maintenance_schedules_for_machine(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -56,16 +67,15 @@ def get_maintenance_schedules_for_machine(conn, machine_id):
         FROM MaintenanceSchedule ms
         JOIN Machine m
             ON ms.machine_id = m.machine_id
-        WHERE ms.machine_id = ?
+        WHERE m.company_id = ?
+            AND ms.machine_id = ?
             AND ms.enabled = 1
         ORDER BY ms.name ASC
-    """, (
-        machine_id,
-    ))
+    """, (company_id, machine_id))
 
     return cur.fetchall()
 
-def get_maintenance_schedule_by_id(conn, maintenance_id):
+def get_maintenance_schedule_by_id(conn, maintenance_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -77,14 +87,13 @@ def get_maintenance_schedule_by_id(conn, maintenance_id):
         FROM MaintenanceSchedule ms
         JOIN Machine m
             ON ms.machine_id = m.machine_id
-        WHERE ms.maintenace_id = ?
-    """, (
-        maintenance_id,
-    ))
+        WHERE m.company_id = ?
+            AND ms.maintenance_id = ?
+    """, (company_id, maintenance_id))
 
     return cur.fetchone()
 
-def get_all_maintenance_schedules(conn):
+def get_all_maintenance_schedules(conn, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -106,26 +115,30 @@ def get_all_maintenance_schedules(conn):
         FROM MaintenanceSchedule ms
         JOIN Machine m
             ON ms.machine_id = m.machine_id
-        WHERE ms.enabled = 1
+        WHERE m.company_id = ?
+            AND ms.enabled = 1
         ORDER BY 
             CASE
                 WHEN remaining_meter IS NULL THEN 999999
                 ELSE remaining_meter
             END ASC
         
-    """)
+    """, (company_id,))
 
     return cur.fetchall()
 
-def create_maintenance_work_order(conn, maintenance_id, created_by):
+@company_write
+def create_maintenance_work_order(conn, maintenance_id, created_by, *, company_id):
+    require_member(conn, company_id, created_by)
     cur = conn.cursor()
 
     cur.execute("""
         SELECT *
         FROM MaintenanceSchedule
-        WHERE maintenance_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND maintenance_id = ?
             AND enabled = 1
-    """, (maintenance_id,))
+    """, (company_id, maintenance_id))
 
     schedule = cur.fetchone()
 
@@ -145,12 +158,15 @@ def create_maintenance_work_order(conn, maintenance_id, created_by):
             work_order_type,
             maintenance_id    
         )
-        VALUES (?, ?, 'open', 2, ?, 'maintenance', ?)
+        SELECT machine_id, ?, 'open', 2, ?, 'maintenance', ?
+        FROM Machine
+        WHERE company_id = ? AND machine_id = ?
     """, (
-        schedule["machine_id"],
         created_by,
         f"Scheduled maintenance: {schedule['name']}",
-        maintenance_id
+        maintenance_id,
+        company_id,
+        schedule["machine_id"]
     ))
 
     work_order_id = cur.lastrowid
@@ -158,13 +174,14 @@ def create_maintenance_work_order(conn, maintenance_id, created_by):
     cur.execute("""
         UPDATE MaintenanceSchedule
         SET open_work_order_id = ?
-        WHERE maintenance_id = ?
-    """, (work_order_id, maintenance_id))
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND maintenance_id = ?
+    """, (work_order_id, company_id, maintenance_id))
 
-    conn.commit()
     return work_order_id
 
-def complete_maintenance_schedule(conn, maintenance_id):
+@company_write
+def complete_maintenance_schedule(conn, maintenance_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -174,8 +191,9 @@ def complete_maintenance_schedule(conn, maintenance_id):
         FROM MaintenanceSchedule ms
         JOIN Machine m
             ON ms.machine_id = m.machine_id
-        WHERE ms.maintenance_id = ?
-    """, (maintenance_id,))
+        WHERE m.company_id = ?
+            AND ms.maintenance_id = ?
+    """, (company_id, maintenance_id))
 
     schedule = cur.fetchone()
 
@@ -199,12 +217,12 @@ def complete_maintenance_schedule(conn, maintenance_id):
             next_due_meter = ?,
             next_due_date = ?,
             open_work_order_id = null
-        WHERE maintenance_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND maintenance_id = ?
     """, (
         current_meter,
         next_due_meter,
         next_due_date,
+        company_id,
         maintenance_id
     ))
-
-    conn.commit()

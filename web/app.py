@@ -2,14 +2,9 @@ import os
 import sys
 # Add project root (fleetmind/) to Python path
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+sys.path.append(os.path.dirname(__file__))
 
-from flask import Flask, render_template, request, redirect, url_for, session, flash
-
-from fleetmind_db import get_connection
-
-from routes.auth_helpers import (
-    login_required
-)
+from flask import Flask
 
 from routes.auth_routes import (
     auth_bp
@@ -51,7 +46,7 @@ from routes.company_admin import(
 
 
 app = Flask(__name__)
-app.secret_key = "dev-secret-change-me" #change this later
+app.secret_key = os.environ.get("FLEETMIND_SECRET_KEY") or os.urandom(32)
 
 app.register_blueprint(auth_bp)
 app.register_blueprint(dashboard_bp)

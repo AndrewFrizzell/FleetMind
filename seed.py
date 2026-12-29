@@ -203,7 +203,7 @@ def seed_company(cursor):
         """
         SELECT company_id
         FROM Company
-        WHERE access_code = ?
+        WHERE access_code = ? AND name = 'FleetMind Demo Company' AND active = 1
         """,
         ("FLEETMIND-DEMO",),
     )
@@ -216,7 +216,7 @@ def seed_company(cursor):
     return company["company_id"]
 
 
-def seed_user(cursor, user_data):
+def seed_user(cursor, user_data, *, company_id):
     cursor.execute(
         """
         INSERT OR IGNORE INTO User (
@@ -236,13 +236,19 @@ def seed_user(cursor, user_data):
         ),
     )
 
+    if cursor.rowcount:
+        return cursor.lastrowid
+
+    # Never enroll an unrelated existing account just because its email matches.
     cursor.execute(
         """
-        SELECT user_id
-        FROM User
-        WHERE email = ?
+        SELECT u.user_id
+        FROM User u
+        JOIN CompanyUser cu ON cu.user_id = u.user_id
+        WHERE u.email = ? AND cu.company_id = ? AND cu.company_employee_id = ?
+          AND cu.active = 1 AND cu.membership_status = 'approved' AND u.active = 1
         """,
-        (user_data["email"],),
+        (user_data["email"], company_id, user_data["employee_id"]),
     )
 
     user = cursor.fetchone()
@@ -299,26 +305,28 @@ def seed_company_user(cursor, company_id, user_id, user_data):
     return company_user["company_user_id"]
 
 
-def assign_permission(cursor, company_user_id, permission_key):
+def assign_permission(cursor, company_user_id, permission_key, *, company_id):
     cursor.execute(
         """
         INSERT OR IGNORE INTO CompanyUserPermission (
             company_user_id,
             permission_id
         )
-        SELECT ?, permission_id
-        FROM Permission
-        WHERE permission_key = ?
-          AND active = 1
+        SELECT cu.company_user_id, p.permission_id
+        FROM CompanyUser cu
+        JOIN Permission p ON p.permission_key = ?
+        WHERE cu.company_id = ? AND cu.company_user_id = ?
+          AND cu.membership_status = 'approved' AND cu.active = 1 AND p.active = 1
         """,
         (
-            company_user_id,
             permission_key,
+            company_id,
+            company_user_id,
         ),
     )
 
 
-def assign_user_permissions(cursor, company_user_id, user_data):
+def assign_user_permissions(cursor, company_user_id, user_data, *, company_id):
     if user_data.get("all_permissions"):
         permission_keys = [
             permission[0]
@@ -332,6 +340,7 @@ def assign_user_permissions(cursor, company_user_id, user_data):
             cursor,
             company_user_id,
             permission_key,
+            company_id=company_id,
         )
 
 
@@ -340,6 +349,10 @@ def seed_database():
     connection = get_connection()
 
     try:
+        # Fail before touching an unmigrated installation.
+        columns = connection.execute("PRAGMA table_info(Machine)").fetchall()
+        if columns and not any(row[1] == "company_id" and row[3] for row in columns):
+            raise RuntimeError("Apply the company ownership migration before seeding.")
         create_tables(connection)
 
         cursor = connection.cursor()
@@ -348,7 +361,7 @@ def seed_database():
         company_id = seed_company(cursor)
 
         for user_data in USERS:
-            user_id = seed_user(cursor, user_data)
+            user_id = seed_user(cursor, user_data, company_id=company_id)
 
             company_user_id = seed_company_user(
                 cursor,
@@ -361,6 +374,7 @@ def seed_database():
                 cursor,
                 company_user_id,
                 user_data,
+                company_id=company_id,
             )
 
         connection.commit()
@@ -369,7 +383,7 @@ def seed_database():
         print("Company access code: FLEETMIND-DEMO")
         print("Test password for all users: password")
 
-    except sqlite3.Error as error:
+    except (sqlite3.Error, RuntimeError) as error:
         connection.rollback()
         print(f"Database seed failed: {error}")
         raise

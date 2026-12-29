@@ -1,4 +1,11 @@
+from logic_mods.company import (
+    company_write,
+    require_job,
+    require_machine
+)
+
 #add machine
+@company_write
 def create_machine(conn,
                     unit_number,
                     department,
@@ -12,12 +19,16 @@ def create_machine(conn,
                     current_meter_reading=0, 
                     status="active", 
                     current_job_id=None,
-                    photo_url=None
+                    photo_url=None,
+                    *, company_id
                     ):
+    if current_job_id is not None:
+        require_job(conn, company_id, current_job_id)
     cur = conn.cursor()
 
     unit_number = (unit_number or "").strip().upper()
-    serial_number = (serial_number or "").strip().upper()
+    serial_number = (serial_number or "").strip().upper() or None
+    vin_number = (vin_number or "").strip() or None
     machine_type = (machine_type or "").strip().upper()
     make = (make or "").strip().upper()
     model = (model or "").strip().upper()
@@ -25,6 +36,7 @@ def create_machine(conn,
 
     cur.execute("""
         INSERT INTO Machine (
+            company_id,
             unit_number,
             department,
             serial_number,
@@ -39,8 +51,9 @@ def create_machine(conn,
             photo_url,
             current_job_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
+        company_id,
         unit_number,
         department,
         serial_number,
@@ -56,36 +69,37 @@ def create_machine(conn,
         current_job_id
     ))
 
-    conn.commit()
     return cur.lastrowid
 
 
-def update_machine_meter(conn, machine_id, new_meter_reading):
+def update_machine_meter(conn, machine_id, new_meter_reading, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE Machine
         SET current_meter_reading = ?
-        WHERE machine_id = ?
-    """, (new_meter_reading, machine_id))
+        WHERE company_id = ?
+            AND machine_id = ?
+    """, (new_meter_reading, company_id, machine_id))
 
     conn.commit()
 
 
-def get_machine_current_meter(conn, machine_id):
+def get_machine_current_meter(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT current_meter_reading
         FROM Machine
-        WHERE machine_id = ?
-    """, (machine_id,))
+        WHERE company_id = ?
+            AND machine_id = ?
+    """, (company_id, machine_id))
 
     return cur.fetchone()
 
 
 #get machine list 
-def get_all_machines(conn, include_inactive=True):
+def get_all_machines(conn, include_inactive=True, *, company_id):
     cur = conn.cursor()
     
     if include_inactive:
@@ -108,9 +122,10 @@ def get_all_machines(conn, include_inactive=True):
                 m.current_job_id,
                 j.name AS job_name
             FROM Machine m
-            LEFT JOIN Job j ON m.current_job_id = j.job_id
+            LEFT JOIN Job j ON m.current_job_id = j.job_id AND j.company_id = m.company_id
+            WHERE m.company_id = ?
             ORDER BY m.serial_number ASC
-        """)
+        """, (company_id,))
     else:
         cur.execute("""
             SELECT
@@ -130,14 +145,15 @@ def get_all_machines(conn, include_inactive=True):
                 m.current_job_id,
                 j.name
             FROM Machine m
-            LEFT JOIN Job j ON m.current_job_id = j.job_id
-            WHERE m.status = 'active'
+            LEFT JOIN Job j ON m.current_job_id = j.job_id AND j.company_id = m.company_id
+            WHERE m.company_id = ?
+                AND m.status = 'active'
             ORDER BY m.serial_number ASC
-        """)
+        """, (company_id,))
 
     return cur.fetchall()
 
-def get_machine_by_id(conn, machine_id):
+def get_machine_by_id(conn, machine_id, *, company_id):
     cur = conn.cursor()
     cur.execute("""
         SELECT
@@ -156,12 +172,13 @@ def get_machine_by_id(conn, machine_id):
             j.name AS job_name,
             j.location AS job_location
         FROM Machine m
-        LEFT JOIN Job j ON m.current_job_id = j.job_id
-        WHERE m.machine_id = ?
-    """, (machine_id,))
+        LEFT JOIN Job j ON m.current_job_id = j.job_id AND j.company_id = m.company_id
+        WHERE m.company_id = ?
+            AND m.machine_id = ?
+    """, (company_id, machine_id))
     return cur.fetchone()
 
-def get_open_work_orders_for_machine(conn, machine_id):
+def get_open_work_orders_for_machine(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -176,14 +193,15 @@ def get_open_work_orders_for_machine(conn, machine_id):
         FROM WorkOrder wo
         LEFT JOIN User u
             ON wo.assigned_to = u.user_id
-        WHERE wo.machine_id = ?
+        WHERE wo.machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND wo.machine_id = ?
             AND wo.status != 'closed'
         ORDER BY wo.priority DESC, wo.created_at ASC
-    """, (machine_id,))
+    """, (company_id, machine_id))
 
     return cur.fetchall()
 
-def get_recent_inspections_for_machine(conn, machine_id):
+def get_recent_inspections_for_machine(conn, machine_id, *, company_id):
     cur = conn.cursor()
     cur.execute("""
         SELECT 
@@ -194,13 +212,14 @@ def get_recent_inspections_for_machine(conn, machine_id):
             u.name AS operator_name
         FROM Inspections i 
         JOIN User u ON i.operator_id = u.user_id
-        WHERE i.machine_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND i.machine_id = ?
         ORDER BY i.inspection_date DESC
         LIMIT 10
-    """, (machine_id,))
+    """, (company_id, machine_id))
     return cur.fetchall()
 
-def get_open_faults_for_machine(conn, machine_id):
+def get_open_faults_for_machine(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -210,33 +229,36 @@ def get_open_faults_for_machine(conn, machine_id):
             first_reported_at,
             work_order_id
         FROM MachineFault
-        WHERE machine_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND machine_id = ?
             AND status = 'open'
         ORDER BY first_reported_at DESC
-    """,(machine_id,))
+    """, (company_id, machine_id))
 
     return cur.fetchall()
 
-def remove_machine_from_job(conn, machine_id):
+def remove_machine_from_job(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE Machine
         SET current_job_id = NULL
-        WHERE machine_id = ?
-    """, (machine_id,))
+        WHERE company_id = ?
+            AND machine_id = ?
+    """, (company_id, machine_id))
 
     conn.commit()
 
 
-def get_machine_unit_number(conn, machine_id):
+def get_machine_unit_number(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT unit_number
         FROM Machine
-        WHERE machine_id = ?
-    """, (machine_id,))
+        WHERE company_id = ?
+            AND machine_id = ?
+    """, (company_id, machine_id))
 
     row = cur.fetchone()
 
@@ -245,26 +267,28 @@ def get_machine_unit_number(conn, machine_id):
     
     return row["unit_number"]
 
-def update_machine_operational_state(conn, machine_id, operational_state):
+def update_machine_operational_state(conn, machine_id, operational_state, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE Machine
         SET operational_state = ?
-        WHERE machine_id = ?
-    """, (operational_state, machine_id))
+        WHERE company_id = ?
+            AND machine_id = ?
+    """, (operational_state, company_id, machine_id))
 
     conn.commit()
 
-def refresh_machine_operational_state(conn, machine_id):
+def refresh_machine_operational_state(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT operator_decision
         FROM MachineFault
-        WHERE machine_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND machine_id = ?
             AND status = 'open'
-    """, (machine_id,))
+    """, (company_id, machine_id))
 
     open_faults = cur.fetchall()
 
@@ -278,40 +302,43 @@ def refresh_machine_operational_state(conn, machine_id):
     cur.execute("""
         UPDATE Machine
         SET operational_state = ?
-        WHERE machine_id = ?
-    """, (new_state, machine_id))
+        WHERE company_id = ?
+            AND machine_id = ?
+    """, (new_state, company_id, machine_id))
 
     conn.commit()
 
-def get_master_checklist_items(conn):
+def get_master_checklist_items(conn, *, company_id):
     cur = conn.cursor()
     cur.execute("""
         SELECT item_id, name, description, active
         FROM MasterChecklistItem
-        WHERE active = 1
+        WHERE company_id = ?
+            AND active = 1
         ORDER BY name ASC
-    """)
+    """, (company_id,))
     return cur.fetchall()
 
 
-def create_master_checklist_item(conn, name, description=None):
+def create_master_checklist_item(conn, name, description=None, *, company_id):
     cur = conn.cursor()
     cur.execute("""
-        INSERT OR IGNORE INTO MasterChecklistItem(name, description)
-        VALUES (?, ?)
-    """,(name, description))
+        INSERT OR IGNORE INTO MasterChecklistItem(company_id, name, description)
+        VALUES (?, ?, ?)
+    """, (company_id, name, description))
 
     conn.commit()
 
     cur.execute("""
         SELECT item_id
         FROM MasterChecklistItem
-        WHERE name = ?
-    """, (name,))
+        WHERE company_id = ?
+            AND name = ?
+    """, (company_id, name))
 
     return cur.fetchone()
 
-def get_machine_checklist(conn, machine_id):
+def get_machine_checklist(conn, machine_id, *, company_id):
     cur = conn.cursor()
     cur.execute("""
         SELECT
@@ -325,14 +352,23 @@ def get_machine_checklist(conn, machine_id):
         FROM MachineChecklistItem mci
         JOIN MasterChecklistItem mci_item
             ON mci.master_item_id = mci_item.item_id
-        WHERE mci.machine_id = ?
+        WHERE mci_item.company_id = ? AND mci.machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND mci.machine_id = ?
             AND mci.active = 1
         ORDER BY mci_item.name ASC
-    """, (machine_id,))
+    """, (company_id, company_id, machine_id))
     return cur.fetchall()
 
-def add_item_to_machine_checklist(conn, machine_id, master_item_id):
+@company_write
+def add_item_to_machine_checklist(conn, machine_id, master_item_id, *, company_id):
+    require_machine(conn, company_id, machine_id)
     cur = conn.cursor()
+    cur.execute("""
+        SELECT 1 FROM MasterChecklistItem WHERE company_id = ? AND item_id = ?
+    """, (company_id, master_item_id))
+    if cur.fetchone() is None:
+        raise ValueError("Checklist item not found.")
+
     cur.execute("""
         INSERT OR IGNORE INTO MachineChecklistItem (
             machine_id,
@@ -340,32 +376,36 @@ def add_item_to_machine_checklist(conn, machine_id, master_item_id):
             required,
             active        
         )
-        VALUES (?, ?, 1, 1)
-    """, (machine_id, master_item_id))
+        SELECT machine_id, ?, 1, 1
+        FROM Machine
+        WHERE company_id = ? AND machine_id = ?
+    """, (master_item_id, company_id, machine_id))
 
     cur.execute("""
         UPDATE MachineChecklistItem
         SET active = 1
-        WHERE machine_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND machine_id = ?
             AND master_item_id = ?
-    """, (machine_id, master_item_id))
-    conn.commit()
+    """, (company_id, machine_id, master_item_id))
 
-def remove_item_from_machine_checklist(conn, machine_checklist_item_id):
+def remove_item_from_machine_checklist(conn, machine_checklist_item_id, *, company_id):
     cur = conn.cursor()
     cur.execute("""
         UPDATE MachineChecklistItem
         SET active = 0
-        WHERE machine_checklist_item_id = ?
-    """, (machine_checklist_item_id,))
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND machine_checklist_item_id = ?
+    """, (company_id, machine_checklist_item_id))
     conn.commit()
 
-def get_active_checklist_items(conn):
+def get_active_checklist_items(conn, *, company_id):
     cur = conn.cursor()
     cur.execute("""
         SELECT item_id, name, description
         FROM MasterChecklistItem
-        WHERE active = 1
+        WHERE company_id = ?
+            AND active = 1
         ORDER BY item_id ASC
-    """)
+    """, (company_id,))
     return cur.fetchall()

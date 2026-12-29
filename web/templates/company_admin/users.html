@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="{{ url_for('static' filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <title>Company Users</title>
 </head>
 <body>
@@ -12,8 +12,8 @@
         <div class="header">
             <div>
                 <h1>Company Users</h1>
-                (% include "partials/navbar.html" %)
-                (% include "partials/flag.html" %)
+                {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
             </div>
         </div>
 
@@ -46,7 +46,7 @@
                                     <strong>{{ user.name }}</strong>
                                     <br>
                                     <span class="muted">
-                                        {{ useer.email }}
+                                        {{ user.email }}
                                     </span>
                                 </td>
 
@@ -74,6 +74,7 @@
                                     {% endif %}
                                 </td>
 
+                                <td>{{ "Yes" if user.active else "No" }}</td>
                                 <td>
                                     <a href="#">
                                         Manage

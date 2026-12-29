@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>FleetMind | Select a company</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+    <body>
+        <div class="container">
+            <div class="card">
+                <h1>Select a company</h1>
+                <form method="post" action="{{ url_for('auth.select_company') }}">
+                    <label for="company_id">Company</label>
+                    <select id="company_id" name="company_id" required>
+                        <option value="">Choose a company</option>
+                        {% for company in companies %}
+                            <option value="{{ company.company_id }}">{{ company.company_name }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit">Continue</button>
+                </form>
+                <form method="post" action="{{ url_for('auth.logout') }}">
+                    <button type="submit" class="danger">Logout</button>
+                </form>
+            </div>
+        </div>
+    </body>
+</html>

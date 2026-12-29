@@ -1,5 +1,13 @@
-    #open work orders 
-def get_open_work_orders(conn):
+from logic_mods.company import (
+    company_write,
+    require_machine,
+    require_member,
+    require_work_order
+)
+
+
+#open work orders
+def get_open_work_orders(conn, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -11,14 +19,15 @@ def get_open_work_orders(conn):
             wo.created_at
         FROM WorkOrder wo
         JOIN Machine m on wo.machine_id = m.machine_id
-        WHERE wo.status = 'open'
+        WHERE m.company_id = ?
+            AND wo.status = 'open'
             AND wo.assigned_to IS NULL
         ORDER BY wo.priority DESC, wo.created_at ASC
-    """)
+    """, (company_id,))
 
     return cur.fetchall()
 
-def get_all_work_orders(conn): 
+def get_all_work_orders(conn, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -46,6 +55,7 @@ def get_all_work_orders(conn):
         LEFT JOIN User u
             ON wo.assigned_to = u.user_id
                    
+        WHERE m.company_id = ?
         ORDER BY 
         CASE wo.status
             WHEN 'repair_complete' THEN 1
@@ -56,11 +66,11 @@ def get_all_work_orders(conn):
             WHEN 'closed' THEN 6
         END,
         wo.created_at DESC
-    """)
+    """, (company_id,))
 
     return cur.fetchall()
 
-def get_work_order_by_id(conn, work_order_id):
+def get_work_order_by_id(conn, work_order_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -110,16 +120,20 @@ def get_work_order_by_id(conn, work_order_id):
         LEFT JOIN User mechanic
             ON wo.assigned_to = mechanic.user_id
         LEFT JOIN MachineFault mf
-            ON mf.work_order_id = wo.work_order_id
+            ON mf.work_order_id = wo.work_order_id AND mf.machine_id = wo.machine_id
         LEFT JOIN MaintenanceSchedule ms
-            ON wo.maintenance_id = ms.maintenance_id
-        WHERE wo.work_order_id = ?
-    """, (work_order_id,))
+            ON wo.maintenance_id = ms.maintenance_id AND ms.machine_id = wo.machine_id
+        WHERE m.company_id = ?
+            AND wo.work_order_id = ?
+    """, (company_id, work_order_id))
     
     return cur.fetchone()
 
 
-def add_work_order_comment(conn, work_order_id, user_id, comment):
+@company_write
+def add_work_order_comment(conn, work_order_id, user_id, comment, *, company_id):
+    require_member(conn, company_id, user_id)
+    require_work_order(conn, company_id, work_order_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -128,16 +142,14 @@ def add_work_order_comment(conn, work_order_id, user_id, comment):
             user_id,
             comment
         )
-        VALUES (?, ?, ?)
-    """, (
-        work_order_id,
-        user_id,
-        comment
-    ))
+        SELECT r.work_order_id, ?, ?
+        FROM WorkOrder r
+        JOIN Machine m ON r.machine_id = m.machine_id
+        WHERE m.company_id = ? AND r.work_order_id = ?
+    """, (user_id, comment, company_id, work_order_id))
 
-    conn.commit()
 
-def get_work_order_comments(conn, work_order_id):
+def get_work_order_comments(conn, work_order_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -151,13 +163,18 @@ def get_work_order_comments(conn, work_order_id):
         FROM WorkOrderComment woc
         JOIN User u
             ON woc.user_id = u.user_id
-        WHERE woc.work_order_id = ?
+        WHERE work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
+            AND woc.work_order_id = ?
         ORDER BY woc.created_at DESC
-    """, (work_order_id,))
+    """, (company_id, work_order_id))
 
     return cur.fetchall()
 
-def get_work_order_events(conn, work_order_id):
+def get_work_order_events(conn, work_order_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -171,13 +188,22 @@ def get_work_order_events(conn, work_order_id):
         FROM WorkOrderEvents woe
         LEFT JOIN User u
             ON woe.user_id = u.user_id
-        WHERE woe.work_order_id = ?
+        WHERE work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
+            AND woe.work_order_id = ?
         ORDER BY woe.created_at DESC
-    """, (work_order_id,))
+    """, (company_id, work_order_id))
 
     return cur.fetchall()
 
-def add_work_order_event(conn, work_order_id, event_type, description, user_id=(None)):
+@company_write
+def add_work_order_event(conn, work_order_id, event_type, description, user_id=None, *, company_id):
+    require_work_order(conn, company_id, work_order_id)
+    if user_id is not None:
+        require_member(conn, company_id, user_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -187,17 +213,14 @@ def add_work_order_event(conn, work_order_id, event_type, description, user_id=(
             event_type,
             description    
         )
-        VALUES (?, ?, ?, ?)
-    """, (
-        work_order_id,
-        user_id,
-        event_type,
-        description
-    ))
+        SELECT r.work_order_id, ?, ?, ?
+        FROM WorkOrder r
+        JOIN Machine m ON r.machine_id = m.machine_id
+        WHERE m.company_id = ? AND r.work_order_id = ?
+    """, (user_id, event_type, description, company_id, work_order_id))
 
-    conn.commit()
 
-def get_work_order_timeline(conn, work_order_id):
+def get_work_order_timeline(conn, work_order_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -212,7 +235,11 @@ def get_work_order_timeline(conn, work_order_id):
         FROM WorkOrderComment woc
         JOIN User u
             ON woc.user_id = u.user_id
-        WHERE woc.work_order_id = ?
+        WHERE woc.work_order_id = ? AND work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
         
         UNION ALL
                 
@@ -227,14 +254,18 @@ def get_work_order_timeline(conn, work_order_id):
         FROM WorkOrderEvents woe
         LEFT JOIN User u
             ON woe.user_id = u.user_id
-        WHERE woe.work_order_id = ?
+        WHERE woe.work_order_id = ? AND work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
                 
         ORDER BY created_at DESC
-    """,(work_order_id, work_order_id))
+    """, (work_order_id, company_id, work_order_id, company_id))
 
     return cur.fetchall()
 
-def update_work_order_status(conn, work_order_id, new_status):
+def update_work_order_status(conn, work_order_id, new_status, *, company_id):
     allowed_statuses = [
         "open",
         "assigned",
@@ -254,38 +285,35 @@ def update_work_order_status(conn, work_order_id, new_status):
             UPDATE WorkOrder
             SET status = ?,
                 completed_at = datetime('now')
-            WHERE work_order_id = ?
-        """, (
-            new_status,
-            work_order_id
-        ))
+            WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+                AND work_order_id = ?
+        """, (new_status, company_id, work_order_id))
     else:
         cur.execute("""
             UPDATE WorkOrder
             SET status = ?,
                     completed_at = NULL
-            WHERE work_order_id = ?
-        """, (
-            new_status,
-            work_order_id
-        ))
+            WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+                AND work_order_id = ?
+        """, (new_status, company_id, work_order_id))
 
     conn.commit()
 
-def close_machine_fault_for_work_order(conn, work_order_id):
+def close_machine_fault_for_work_order(conn, work_order_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE MachineFault
         SET status = 'closed',
             closed_at = datetime('now')
-        WHERE work_order_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND work_order_id = ?
             AND status = 'open'
-    """, (work_order_id,))
+    """, (company_id, work_order_id))
 
     conn.commit()
 
-def get_work_order_status_counts(conn):
+def get_work_order_status_counts(conn, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -293,8 +321,9 @@ def get_work_order_status_counts(conn):
             status,
             COUNT(*) AS count
         FROM WorkOrder
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
         GROUP BY status
-    """)
+    """, (company_id,))
 
     rows = cur.fetchall()
 
@@ -312,7 +341,10 @@ def get_work_order_status_counts(conn):
 
     return counts
 
-def assign_work_order_mechanic(conn, work_order_id, mechanic_id):
+@company_write
+def assign_work_order_mechanic(conn, work_order_id, mechanic_id, *, company_id):
+    require_member(conn, company_id, mechanic_id)
+    require_work_order(conn, company_id, work_order_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -322,15 +354,12 @@ def assign_work_order_mechanic(conn, work_order_id, mechanic_id):
                 WHEN status = 'open' Then 'assigned'
                 ELSE status
             END
-        WHERE work_order_id = ?
-    """, (
-        mechanic_id,
-        work_order_id
-    ))
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND work_order_id = ?
+    """, (mechanic_id, company_id, work_order_id))
 
-    conn.commit()
 
-def get_work_orders_for_mechanic(conn, mechanic_id):
+def get_work_orders_for_mechanic(conn, mechanic_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -348,7 +377,8 @@ def get_work_orders_for_mechanic(conn, mechanic_id):
         FROM WorkOrder wo
         JOIN Machine m
             ON wo.machine_id = m.machine_id
-        WHERE wo.assigned_to = ?
+        WHERE m.company_id = ?
+            AND wo.assigned_to = ?
             AND wo.status != 'closed'
         ORDER BY 
             CASE wo.status
@@ -359,25 +389,28 @@ def get_work_orders_for_mechanic(conn, mechanic_id):
                 ELSE 5
             END,
             wo.created_at DESC
-    """, (mechanic_id,))
+    """, (company_id, mechanic_id))
 
     return cur.fetchall()
 
-def get_open_machine_fault(conn, machine_id, item_name):
+def get_open_machine_fault(conn, machine_id, item_name, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT *
         FROM MachineFault
-        WHERE machine_id = ?
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND machine_id = ?
             AND item_name = ?
             AND status = 'open'
         LIMIT 1
-    """, (machine_id, item_name))
+    """, (company_id, machine_id, item_name))
 
     return cur.fetchone()
 
-def create_machine_fault(conn, machine_id, item_name, operator_decision=None):
+@company_write
+def create_machine_fault(conn, machine_id, item_name, operator_decision=None, *, company_id):
+    require_machine(conn, company_id, machine_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -388,34 +421,41 @@ def create_machine_fault(conn, machine_id, item_name, operator_decision=None):
             status,
             last_reported_at        
         )
-        VALUES (?, ?, ?, 'open', datetime('now'))
-    """, (machine_id, item_name, operator_decision))
+        SELECT machine_id, ?, ?, 'open', datetime('now')
+        FROM Machine
+        WHERE company_id = ? AND machine_id = ?
+    """, (item_name, operator_decision, company_id, machine_id))
 
-    conn.commit()
 
     return cur.lastrowid
 
-def update_machine_fault_last_reported(conn, fault_id):
+@company_write
+def update_machine_fault_last_reported(conn, fault_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE MachineFault
         SET last_reported_at = datetime('now')
-        WHERE fault_id = ?
-    """, (fault_id,))
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND fault_id = ?
+    """, (company_id, fault_id))
 
-    conn.commit()
-
-def link_fault_to_work_order(conn, fault_id, work_order_id):
+@company_write
+def link_fault_to_work_order(conn, fault_id, work_order_id, *, company_id):
+    require_work_order(conn, company_id, work_order_id)
     cur = conn.cursor()
+    cur.execute("""
+        SELECT 1 FROM MachineFault mf
+        JOIN Machine m ON m.machine_id = mf.machine_id
+        JOIN WorkOrder wo ON wo.machine_id = m.machine_id
+        WHERE m.company_id = ? AND mf.fault_id = ? AND wo.work_order_id = ?
+    """, (company_id, fault_id, work_order_id))
+    if cur.fetchone() is None:
+        raise ValueError("Fault and work order must belong to the same machine.")
 
     cur.execute("""
         UPDATE MachineFault
         SET work_order_id = ?
-        WHERE fault_id = ?
-    """, (work_order_id, fault_id))
-
-    conn.commit()
-
-
-    
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND fault_id = ?
+    """, (work_order_id, company_id, fault_id))

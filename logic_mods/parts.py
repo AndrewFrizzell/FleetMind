@@ -1,16 +1,11 @@
-from flask import (
-    Blueprint,
-    render_template,
-    request,
-    redirect,
-    url_for,
-    session,
-    flash
+from logic_mods.company import (
+    company_write,
+    pending_company_write,
+    require_machine,
+    require_work_order
 )
 
-from fleetmind_db import get_connection
-
-
+@pending_company_write
 def add_work_order_part(
     conn,
     work_order_id,
@@ -19,8 +14,12 @@ def add_work_order_part(
     quantity,
     status,
     note,
-    part_id=None
+    part_id=None,
+    *, company_id
 ):
+    require_work_order(conn, company_id, work_order_id)
+    if part_id is not None and get_catalog_part_by_id(conn, part_id, company_id=company_id) is None:
+        raise ValueError("Catalog part not found.")
     cur = conn.cursor()
 
     cur.execute("""
@@ -33,43 +32,57 @@ def add_work_order_part(
             status,
             note
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        SELECT r.work_order_id, ?, ?, ?, ?, ?, ?
+        FROM WorkOrder r
+        JOIN Machine m ON r.machine_id = m.machine_id
+        WHERE m.company_id = ? AND r.work_order_id = ?
     """, (
-        work_order_id,
         part_id,
         part_number,
         description,
         quantity,
         status,
-        note
+        note,
+        company_id,
+        work_order_id
     ))
 
     return cur.lastrowid
 
-def get_work_order_parts(conn, work_order_id):
+def get_work_order_parts(conn, work_order_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT *
         FROM WorkOrderPart
-        WHERE work_order_id = ?
+        WHERE work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
+            AND work_order_id = ?
         ORDER BY created_at DESC
-    """, (work_order_id,))
+    """, (company_id, work_order_id))
 
     return cur.fetchall()
 
-def update_work_order_part_status(conn, work_order_part_id, status):
+def update_work_order_part_status(conn, work_order_part_id, status, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE WorkOrderPart
         SET status = ?
-        WHERE work_order_part_id = ?
-    """, (status, work_order_part_id))
+        WHERE work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
+            AND work_order_part_id = ?
+    """, (status, company_id, work_order_part_id))
 
     conn.commit()
 
-def get_work_order_part_by_id(conn, work_order_part_id):
+def get_work_order_part_by_id(conn, work_order_part_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -90,12 +103,13 @@ def get_work_order_part_by_id(conn, work_order_part_id):
         JOIN Machine m
             ON wo.machine_id = m.machine_id
                 
-        WHERE work_order_part_id = ?
-    """, (work_order_part_id,))
+        WHERE m.company_id = ?
+            AND work_order_part_id = ?
+    """, (company_id, work_order_part_id))
 
     return cur.fetchone()
 
-def get_all_work_order_parts(conn):
+def get_all_work_order_parts(conn, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -121,6 +135,7 @@ def get_all_work_order_parts(conn):
             ON p.work_order_id = wo.work_order_id
         JOIN Machine m
             ON wo.machine_id = m.machine_id
+        WHERE m.company_id = ?
         ORDER BY 
             wo.created_at DESC,
             CASE p.status
@@ -131,11 +146,11 @@ def get_all_work_order_parts(conn):
                 ELSE 5
             END,
             p.created_at DESC
-    """)
+    """, (company_id,))
 
     return cur.fetchall()
 
-def get_open_part_requests(conn):
+def get_open_part_requests(conn, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -153,9 +168,10 @@ def get_open_part_requests(conn):
             ON wop.work_order_id = wo.work_order_id
         JOIN Machine m
             ON wo.machine_id = m.machine_id
-        WHERE wop.status != 'installed'
+        WHERE m.company_id = ?
+            AND wop.status != 'installed'
         ORDER BY wop.created_at DESC
-    """)
+    """, (company_id,))
 
     return cur.fetchall()
 
@@ -166,7 +182,8 @@ def update_work_order_part_details(
         description,
         quantity,
         status,
-        note
+        note,
+        *, company_id
 ):
     cur = conn.cursor()
 
@@ -177,31 +194,40 @@ def update_work_order_part_details(
             quantity = ?,
             status = ?,
             note = ?
-        WHERE work_order_part_id = ?
+        WHERE work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
+            AND work_order_part_id = ?
     """, (
         part_number,
         description,
         quantity,
         status,
         note,
+        company_id,
         work_order_part_id
     ))
 
     conn.commit()
 
+@company_write
 def link_catalog_part_to_request(
     conn,
     work_order_part_id,
-    catalog_part_id
+    catalog_part_id,
+    *, company_id
 ):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT *
         FROM Part
-        WHERE part_id = ?
+        WHERE company_id = ?
+            AND part_id = ?
             AND active = 1
-    """, (catalog_part_id,))
+    """, (company_id, catalog_part_id))
 
     catalog_part = cur.fetchone()
 
@@ -213,17 +239,26 @@ def link_catalog_part_to_request(
         SET part_id = ?,
             part_number = ?,
             description = ?
-        WHERE work_order_part_id = ?
+        WHERE work_order_id IN (
+            SELECT wo.work_order_id FROM WorkOrder wo
+            JOIN Machine m ON m.machine_id = wo.machine_id
+            WHERE m.company_id = ?
+        )
+            AND work_order_part_id = ?
     """, (
         catalog_part["part_id"],
         catalog_part["part_number"],
         catalog_part["name"],
+        company_id,
         work_order_part_id
     ))
 
-    conn.commit()
 
-def add_part_machine_campatibility(conn, part_id, machine_id):
+@company_write
+def add_part_machine_campatibility(conn, part_id, machine_id, *, company_id):
+    require_machine(conn, company_id, machine_id)
+    if get_catalog_part_by_id(conn, part_id, company_id=company_id) is None:
+        raise ValueError("Catalog part not found.")
     cur = conn.cursor()
 
     cur.execute("""
@@ -231,15 +266,19 @@ def add_part_machine_campatibility(conn, part_id, machine_id):
             part_id,
             machine_id        
         )
-        VALUES (?, ?)
-    """, (
-        part_id,
-        machine_id
-    ))
+        SELECT part_id, ?
+        FROM Part
+        WHERE company_id = ? AND part_id = ?
+    """, (machine_id, company_id, part_id))
 
-    conn.commit()
 
-def add_part_machine_compatibilities(conn, part_id, machine_ids):
+@pending_company_write
+def add_part_machine_compatibilities(conn, part_id, machine_ids, *, company_id):
+    if get_catalog_part_by_id(conn, part_id, company_id=company_id) is None:
+        raise ValueError("Catalog part not found.")
+    machine_ids = list(machine_ids)
+    for machine_id in machine_ids:
+        require_machine(conn, company_id, machine_id)
     cur = conn.cursor()
 
     for machine_id in machine_ids:
@@ -248,25 +287,25 @@ def add_part_machine_compatibilities(conn, part_id, machine_ids):
                 part_id,
                 machine_id        
             )
-            VALUES (?, ?)
-        """, (
-            part_id,
-            machine_id
-        ))
+            SELECT part_id, ?
+            FROM Part
+            WHERE company_id = ? AND part_id = ?
+        """, (machine_id, company_id, part_id))
 
-def get_catalog_part_by_id(conn, part_id):
+def get_catalog_part_by_id(conn, part_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         SELECT
             p.*
         FROM Part p
-        WHERE p.part_id = ?
-    """, (part_id,))
+        WHERE p.company_id = ?
+            AND p.part_id = ?
+    """, (company_id, part_id))
 
     return cur.fetchone()
 
-def get_compatible_machines_for_part(conn, part_id):
+def get_compatible_machines_for_part(conn, part_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -284,17 +323,19 @@ def get_compatible_machines_for_part(conn, part_id):
                 
         JOIN Machine m
             ON pmc.machine_id = m.machine_id
-        
-        WHERE pmc.part_id = ?
+        JOIN Part p ON p.part_id = pmc.part_id AND p.company_id = m.company_id
+
+        WHERE m.company_id = ?
+            AND pmc.part_id = ?
             AND m.active = 1
                 
         ORDER BY 
             m.unit_number
-    """, (part_id,))
+    """, (company_id, part_id))
 
     return cur.fetchall()
 
-def get_part_request_history(conn, part_id):
+def get_part_request_history(conn, part_id, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
@@ -325,15 +366,14 @@ def get_part_request_history(conn, part_id):
                 
         JOIN Machine m
             ON wo.machine_id = m.machine_id
-        
-        where wop.part_id = ?
+        JOIN Part p ON p.part_id = wop.part_id AND p.company_id = m.company_id
+
+        WHERE m.company_id = ?
+            AND wop.part_id = ?
                 
         ORDER BY 
             wo.created_at DESC,
             wop.work_order_part_id DESC
-    """, (part_id,))
+    """, (company_id, part_id))
 
     return cur.fetchall()
-
-
-    

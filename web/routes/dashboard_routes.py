@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, session
+from flask import g, Blueprint, render_template, session
 
 from routes.auth_helpers import login_required
 
@@ -38,7 +38,8 @@ def dashboard():
 
         operator_inspections = get_inspections_for_operator(
             conn,
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         open_inspections = [
@@ -48,7 +49,7 @@ def dashboard():
 
         recent_inspections = operator_inspections[:10]
 
-        machines = get_all_machines(conn, include_inactive=False)
+        machines = get_all_machines(conn, include_inactive=False, company_id=g.company_id)
 
         conn.close()
 
@@ -65,7 +66,8 @@ def dashboard():
 
         jobs = get_jobs_for_foreman(
             conn,
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         conn.close()
@@ -79,10 +81,10 @@ def dashboard():
     if role == "equipment_manager":
         conn = get_connection()
 
-        open_work_orders = get_open_work_orders(conn)
-        mechanics = get_mechanics(conn)
-        machines = get_all_machines(conn)
-        work_order_counts = get_work_order_status_counts(conn)
+        open_work_orders = get_open_work_orders(conn, company_id=g.company_id)
+        mechanics = get_mechanics(conn, company_id=g.company_id)
+        machines = get_all_machines(conn, company_id=g.company_id)
+        work_order_counts = get_work_order_status_counts(conn, company_id=g.company_id)
 
         conn.close()
 
@@ -95,7 +97,7 @@ def dashboard():
                 "user_id": session.get("user_id")
             },
             open_work_orders = open_work_orders,
-            mechanics=mechanics, 
+            mechanics=mechanics,
             machines=machines,
             work_order_counts=work_order_counts
         )
@@ -103,16 +105,17 @@ def dashboard():
         conn = get_connection()
         work_orders = get_work_orders_for_mechanic(
             conn,
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
 
         conn.close()
 
         return render_template(
-                    "dashboard_mechanic.html", 
+                    "dashboard_mechanic.html",
                     user=session,
                     work_orders=work_orders
         )
-    
+
     #fallback
     return "unknown role", 400

@@ -1,4 +1,5 @@
 from flask import (
+    g,
     Blueprint,
     render_template,
     request,
@@ -12,6 +13,7 @@ from fleetmind_db import get_connection
 from routes.auth_helpers import login_required
 
 from logic_mods.maintenance import (
+    get_maintenance_schedule_by_id,
     get_all_maintenance_schedules,
     create_maintenance_work_order
 )
@@ -24,9 +26,9 @@ def manager_maintenance():
 
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
-    schedules = get_all_maintenance_schedules(conn)
+    schedules = get_all_maintenance_schedules(conn, company_id=g.company_id)
     conn.close()
 
     return render_template(
@@ -41,16 +43,19 @@ def create_maintenance_work_order_route(maintenance_id):
 
     if session.get("role") != "equipment_manager":
         return "Forbidden", 403
-    
+
     conn = get_connection()
 
     try:
+        if get_maintenance_schedule_by_id(conn, maintenance_id, company_id=g.company_id) is None:
+            return "Maintenance schedule not found", 404
         work_order_id = create_maintenance_work_order(
             conn,
             maintenance_id,
-            session["user_id"]
+            session["user_id"],
+            company_id=g.company_id
         )
-    
+
     except Exception as e:
         conn.rollback()
         print("CREATE MAINT WO ERROR:", e)

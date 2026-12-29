@@ -1,4 +1,5 @@
 from flask import (
+    g,
     Blueprint,
     render_template,
     request,
@@ -42,17 +43,17 @@ inspection_bp = Blueprint("inspection", __name__)
 def new_inspection(machine_id):
     conn = get_connection()
 
-    machine = get_machine_by_id(conn, machine_id)
+    machine = get_machine_by_id(conn, machine_id, company_id=g.company_id)
 
     if machine is None:
         conn.close()
         return "Machine not found", 404
 
-    checklist_items = get_machine_checklist(conn, machine_id)
+    checklist_items = get_machine_checklist(conn, machine_id, company_id=g.company_id)
 
-    jobs = get_active_jobs(conn)
+    jobs = get_active_jobs(conn, company_id=g.company_id)
 
-    existing_inspection = get_open_inspection_for_machine(conn, machine_id)
+    existing_inspection = get_open_inspection_for_machine(conn, machine_id, company_id=g.company_id)
 
     if existing_inspection:
         if existing_inspection["operator_id"] != session["user_id"]:
@@ -62,7 +63,7 @@ def new_inspection(machine_id):
     if request.method == "POST":
         notes = request.form.get("notes") or ""
 
-        meter_row = get_machine_current_meter(conn, machine_id)
+        meter_row = get_machine_current_meter(conn, machine_id, company_id=g.company_id)
         current_meter = meter_row["current_meter_reading"] or 0
 
         if existing_inspection:
@@ -75,15 +76,16 @@ def new_inspection(machine_id):
                 conn.close()
                 flash("Meter reading cannot be lower than the machine's current meter reading.")
                 return redirect(url_for("inspection.new_inspection", machine_id=machine_id))
-            
+
             if current_meter_input:
-                update_machine_meter(conn, machine_id, int(current_meter_input))
-            
+                update_machine_meter(conn, machine_id, int(current_meter_input), company_id=g.company_id)
+
             if inspection_action == "close":
                 close_inspection(
                     conn,
                     inspection_id,
-                    current_meter_input
+                    current_meter_input,
+                    company_id=g.company_id
                 )
         else:
             opening_meter = request.form.get("opening_meter") or None
@@ -92,14 +94,14 @@ def new_inspection(machine_id):
                 conn.close()
                 flash("Meter reading cannot be lower than the machine's current meter reading.")
                 return redirect(url_for("inspection.new_inspection", machine_id=machine_id))
-            
-            if opening_meter:
-                update_machine_meter(conn, machine_id, int(opening_meter))
 
             job_id = request.form.get("job_id") or None
+            if job_id and not any(str(job["job_id"]) == job_id for job in jobs):
+                conn.close()
+                return "Job not found", 404
 
-            if job_id:
-                job_id = int(job_id)
+            if opening_meter:
+                update_machine_meter(conn, machine_id, int(opening_meter), company_id=g.company_id)
 
             inspection = create_open_inspection(
                 conn,
@@ -107,7 +109,8 @@ def new_inspection(machine_id):
                 operator_id=session["user_id"],
                 opening_meter=opening_meter,
                 notes=notes,
-                job_id=job_id
+                job_id=job_id,
+                company_id=g.company_id
             )
 
             inspection_id = inspection["inspection_id"]
@@ -141,7 +144,8 @@ def new_inspection(machine_id):
             inspection_id,
             machine_id,
             session["user_id"],
-            results
+            results,
+            company_id=g.company_id
         )
 
         has_faild_items = any(
@@ -153,28 +157,32 @@ def new_inspection(machine_id):
             update_machine_operational_state(
                 conn,
                 machine_id,
-                "down"
+                "down",
+                company_id=g.company_id
             )
 
             if existing_inspection:
                 close_inspection(
                     conn,
                     inspection_id,
-                    current_meter_input
+                    current_meter_input,
+                    company_id=g.company_id
                 )
             else:
                 close_inspection(
                     conn,
                     inspection_id,
-                    opening_meter
+                    opening_meter,
+                    company_id=g.company_id
                 )
-        
+
         elif has_faild_items:
 
             update_machine_operational_state(
                 conn,
                 machine_id,
-                "running_with_faults"
+                "running_with_faults",
+                company_id=g.company_id
             )
 
         conn.close()
@@ -198,9 +206,9 @@ def inspections():
     conn = get_connection()
 
     if session.get("role") == "operator":
-        inspections = get_inspections_by_user(conn, session["user_id"])
+        inspections = get_inspections_by_user(conn, session["user_id"], company_id=g.company_id)
     else:
-        inspections = get_all_inspections(conn)
+        inspections = get_all_inspections(conn, company_id=g.company_id)
 
     conn.close()
 
@@ -218,16 +226,18 @@ def inspection_detail(inspection_id):
 
     inspection = get_inspection_by_id(
         conn,
-        inspection_id
+        inspection_id,
+        company_id=g.company_id
     )
 
     if inspection is None:
         conn.close()
         return "Inspection not found", 404
-    
+
     inspection_items = get_inspection_items(
         conn,
-        inspection_id
+        inspection_id,
+        company_id=g.company_id
     )
 
     conn.close()
