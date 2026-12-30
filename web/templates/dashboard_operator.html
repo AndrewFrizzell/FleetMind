@@ -150,7 +150,7 @@
                                 {{ inspection.make }} {{ inspection.model }}
                             </td>
                             <td>{{ inspection.status }}</td>
-                            <td>{{ "Yes" if inspection.passed == 1 else "No" }}</td>
+                            <td>{{ "Abandoned" if inspection.status == "abandoned" else ("Yes" if inspection.passed == 1 else "No") }}</td>
                             <td>{{ inspection.inspection_date }}</td>
                         </tr>
                     {% endfor %}

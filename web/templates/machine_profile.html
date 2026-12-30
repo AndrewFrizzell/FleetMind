@@ -15,6 +15,7 @@
             <div>
                 <h1>Machine Profile</h1>
                 {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
                 <h1>{{ machine.make }} {{ machine.model }}</h1>
                 <p class="muted">{{ machine.type }} | {{ machine.serial_number }}</p>  
             </div>
@@ -28,7 +29,7 @@
             <p><strong>VIN:</strong> {{ machine.vin_number or "N/A" }}</p>
             <p><strong>Status:</strong> {{ machine.status }}</p>
             <p><strong>Operational State</strong> {{ machine.operational_state }}</p>
-            <p><strong>Current Meter:</strong> {{ machine.current_meter_reading or 0 }}</p>
+            <p><strong>Current Meter:</strong> {{ machine.current_meter_reading or 0 }} {{ machine.meter_type }}</p>
         
             {% if has_permission("jobs.view") %}
             {% if machine.job_name %}
@@ -38,7 +39,22 @@
             {% endif %}
             {% endif %}
 
-            {% if can_inspect(machine.open_operator_id) %}
+            {% if has_permission("machines.edit") %}
+                <p><a href="{{ url_for('machine.edit_machine_route', machine_id=machine.machine_id) }}">Edit Machine</a></p>
+                {% if machine.open_operator_id is none %}
+                    {% set enabled = machine.active and machine.status == "active" %}
+                    <form method="POST" action="{{ url_for('machine.machine_active', machine_id=machine.machine_id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
+                        <button name="active" value="{{ 0 if enabled else 1 }}" class="{{ 'danger' if enabled else 'primary' }}">
+                            {{ "Deactivate Machine" if enabled else "Activate Machine" }}
+                        </button>
+                    </form>
+                {% else %}
+                    <p class="muted">Close or resolve the open inspection before deactivation.</p>
+                {% endif %}
+            {% endif %}
+
+            {% if (machine.open_operator_id or (machine.active and machine.status == "active")) and can_inspect(machine.open_operator_id) %}
             <p>
                 <a href="{{ url_for('inspection.new_inspection', machine_id=machine.machine_id) }}">
                     Inspect Machine
@@ -115,7 +131,7 @@
 
                             <td>
                                 {% if item.interval_type in ["hours", "miles"] %}
-                                    {{ item.last_completed_meter or "N/A" }}
+                                    {{ item.last_completed_meter if item.last_completed_meter is not none else "N/A" }}
                                 {% else %}
                                     {{ item.last_completed_date or "N/A" }}
                                 {% endif %}
@@ -125,16 +141,12 @@
                                 {% if item.interval_type in ["hours", "miles"] %}
                                     {{ item.next_due_meter or "N/A" }}
                                 {% else %}
-                                    N/A
+                                    {{ item.next_due_date[:10] if item.next_due_date else "N/A" }}
                                 {% endif %}
                             </td>
 
                             <td>
-                                {% if item.interval_type in ["hours", "miles"] and item.next_due_meter %}
-                                    {{ item.next_due_meter - item.current_meter_reading }} {{ item.interval_type }}
-                                {% else %}
-                                    N/A
-                                {% endif %}
+                                {% include "partials/maintenance_due.html" %}
                             </td>
 
                         </tr>
@@ -218,7 +230,7 @@
                             </td>
                             <td>{{ inspection.inspection_date }}</td>
                             <td>{{ inspection.operator_name }}</td>
-                            <td>{{ "Yes" if inspection.passed == 1 else "No" }}</td>
+                            <td>{{ "Abandoned" if inspection.status == "abandoned" else ("Yes" if inspection.passed == 1 else "No") }}</td>
                             <td>{{ inspection.notes }}</td>
                         </tr>
                     {% endfor %}

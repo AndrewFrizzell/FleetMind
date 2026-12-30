@@ -22,10 +22,6 @@
                 Back to Parts
             </a>
 
-         {#   <a href="{{ url_for('part.edit_catalog_part', part_id=catalog_part.part_id) }}" 
-                class="primary-button">
-                Edit Part
-            </a> #}
         </div>
 
         <div class="card">
@@ -116,13 +112,6 @@
                     </p>
                 </div>
 
-             {#   <a href="{{ url_for(
-                    'part.edit_catalog_part',
-                    part_id=catalog_part.part_id
-                    ) }}"
-                >
-                    Edit Compatibility
-                </a> #}
             </div>
 
             {% if compatible_machines %}
@@ -197,12 +186,6 @@
                         This part has not been assigned to any compatible machines yet.
                     </p>
 
-                 {#   <a href="{{url_for(
-                        'part.edit_catalog_part',
-                        part_id=catalog_part.part_id
-                    )}}">
-                        Add Compatible Machines
-                    </a> #}
                 </div>
             {% endif %}
         </div>
@@ -244,6 +227,9 @@
                                         <strong>
                                             WO-{{ request.work_order_id }}
                                         </strong>
+                                        <br>
+                                        {{ request.description }}
+                                        {% if request.part_number %}({{ request.part_number }}){% endif %}
                                     </td>
 
                                     <td>
@@ -301,39 +287,17 @@
         </div>
         {% endif %}
 
+        {% if catalog_part.active and has_permission("parts.edit") and has_permission("machines.view") %}
         <div class="card danger-zone">
-            <div>
-                <h2>Part Status</h2>
-
-                <p>
-                    Deactivation a part removes it from new part selections,
-                    but keeps its existiong work-order history.
-                </p>
-            </div>
-
-            {% if catalog_part.active %}
-           {#    <form method="POST" action="{{ url_for(
-                    'part.deactivate_catalog_part',
-                    part_id=catalog_part.part_id
-                ) }}"> #}
-                    <button 
-                        type="submit"
-                        class="danger-button",
-                        onclick="return confirm(
-                            'Deactivate this catalog part?'
-                        )"
-                    >
-                        Deactivate Part
-                    </button>
-                </form>
-            {% else %}
-                <span class="status-badge status-inactive">
-                    Part Inactive
-                </span>
-            {% endif %}
+            <a class="primary" href="{{ url_for('part.edit_catalog_part', part_id=catalog_part.part_id) }}">Edit Catalog Part</a>
+            <p>Deactivation removes this part from new selections and preserves work-order history.</p>
+            <form method="POST" action="{{ url_for('part.edit_catalog_part', part_id=catalog_part.part_id) }}">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
+                <button type="submit" class="danger-button" name="action" value="deactivate"
+                        onclick="return confirm('Deactivate this catalog part?')">Deactivate Part</button>
+            </form>
         </div>
-
-        
+        {% endif %}
     </div>
     
 </body>

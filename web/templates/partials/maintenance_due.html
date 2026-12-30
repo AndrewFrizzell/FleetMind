@@ -1,0 +1,9 @@
+{% if item.remaining_meter is none %}
+    Check baseline
+{% elif item.remaining_meter == 0 %}
+    Due
+{% elif item.remaining_meter < 0 %}
+    Overdue by {{ item.remaining_meter|abs }} {{ item.interval_type }}
+{% else %}
+    Upcoming in {{ item.remaining_meter }} {{ item.interval_type }}
+{% endif %}

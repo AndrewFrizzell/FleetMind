@@ -14,7 +14,10 @@ USERS = [
         "role": "equipment_manager",
         "employee_id": "ADMIN-001",
         "display_role": "Administrator",
-        "permissions": [key for key, _, _ in PERMISSIONS if key != "work_orders.receive"],
+        "permissions": [
+            key for key, _, _ in PERMISSIONS
+            if key not in ("work_orders.receive", "inspections.resolve_abandoned", "jobs.edit", "maintenance.edit")
+        ],
     },
     {
         "name": "Test Operator",
@@ -243,7 +246,7 @@ def assign_user_permissions(cursor, company_user_id, user_data, *, company_id):
     if user_data.get("all_permissions"):
         permission_keys = [
             permission[0]
-            for permission in PERMISSIONS
+            for permission in PERMISSIONS if permission[0] not in ("inspections.resolve_abandoned", "jobs.edit", "maintenance.edit")
         ]
     else:
         permission_keys = user_data.get("permissions", [])

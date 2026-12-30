@@ -7,7 +7,10 @@
         {% if has_permission("inspections.view_own") or has_permission("inspections.view_all") %}
             <a href="{{ url_for('inspection.inspections') }}">Inspections</a>
         {% endif %}
-        {% if has_permission("jobs.view") and has_permission("jobs.create") %}
+        {% if has_permission("jobs.view") and has_permission("jobs.edit") %}
+            <a href="{{ url_for('job.jobs') }}">Manage Jobs</a>
+        {% endif %}
+        {% if has_permission("jobs.view") and has_permission("jobs.create") and has_permission("jobs.assign_machines") %}
             <a href="{{ url_for('job.foreman_add_job') }}">Create Job</a>
         {% endif %}
         {% if has_permission("work_orders.view") %}

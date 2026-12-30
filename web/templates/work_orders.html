@@ -16,6 +16,33 @@
             </div>
         </div>
 
+        {% if machines and has_permission("work_orders.create") and has_permission("machines.view") %}
+            <div class="card">
+                <details>
+                    <summary>Create repair work order</summary>
+                    <form method="post" action="{{ url_for('work_order.create_repair') }}">
+                        <input type="hidden" name="csrf_token" value="{{ session.repair_token }}">
+                        <label for="machine_id">Machine</label>
+                        <select id="machine_id" name="machine_id" required>
+                            <option value="">Select a machine</option>
+                            {% for machine in machines %}
+                                <option value="{{ machine.machine_id }}">{{ machine.unit_number }} – {{ machine.make or "" }} {{ machine.model or "" }}</option>
+                            {% endfor %}
+                        </select>
+                        <label for="description">Repair description</label>
+                        <textarea id="description" name="description" rows="3" required></textarea>
+                        <label for="priority">Priority</label>
+                        <select id="priority" name="priority" required>
+                            {% for priority in (1, 2, 3) %}
+                                <option value="{{ priority }}">{{ priority }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="submit" class="primary">Create repair work order</button>
+                    </form>
+                </details>
+            </div>
+        {% endif %}
+
         <div class="card">
             <h2>All Work Orders</h2>
 

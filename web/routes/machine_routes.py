@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 
 from flask import (
@@ -12,7 +13,7 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import has_permission, permission_required
+from routes.auth_helpers import has_permission, permission_required, management_form
 
 from logic_mods.machines import (
     get_all_machines,
@@ -22,10 +23,11 @@ from logic_mods.machines import (
     get_recent_inspections_for_machine,
     get_machine_checklist,
     get_master_checklist_items,
-    add_item_to_machine_checklist,
+    add_checklist_items,
     remove_item_from_machine_checklist,
     create_machine,
-    create_master_checklist_item
+    edit_machine,
+    set_machine_active
 )
 
 from logic_mods.maintenance import (
@@ -54,6 +56,7 @@ def machines():
 
 @machine_bp.route("/machines/<int:machine_id>")
 @permission_required("machines.view")
+@management_form
 def machine_profile(machine_id):
 
     conn = get_connection()
@@ -90,76 +93,80 @@ def machine_profile(machine_id):
 
 @machine_bp.route("/manager/machines/add", methods=["GET", "POST"])
 @permission_required("machines.view", "machines.create")
+@management_form
 def add_machine():
-
     if request.method == "POST":
-        unit_number = request.form.get("unit_number") or ""
-        department = request.form.get("department") or ""
-        serial_number = request.form.get("serial_number") or ""
-        vin_number = request.form.get("vin_number") or ""
-        machine_type = request.form.get("type") or ""
-        make = request.form.get("make") or ""
-        model = request.form.get("model") or ""
-        year = request.form.get("year") or None
-        meter_type = request.form.get("meter_type") or "hours"
-        current_meter_reading = request.form.get("current_meter_reading") or 0
-        status = request.form.get("status") or "active"
-
-        if year:
-            year = int(year)
-
-        current_meter_reading = float(current_meter_reading)
-
-        conn = get_connection()
-
-        try:
-            machine_id = create_machine(
-                    conn,
-                    unit_number=unit_number,
-                    department=department,
-                    serial_number=serial_number,
-                    vin_number=vin_number,
-                    machine_type=machine_type,
-                    make=make,
-                    model=model,
-                    year=year,
-                    meter_type=meter_type,
-                    current_meter_reading=current_meter_reading,
-                    status=status,
-                    company_id=g.company_id
+        with closing(get_connection()) as conn:
+            try:
+                machine_id = create_machine(
+                    conn, request.form.get("unit_number"), request.form.get("department"),
+                    request.form.get("serial_number"), request.form.get("vin_number"),
+                    request.form.get("type"), make=request.form.get("make"), model=request.form.get("model"),
+                    year=request.form.get("year"), meter_type=request.form.get("meter_type", "hours"),
+                    current_meter_reading=request.form.get("current_meter_reading", "0"),
+                    status=request.form.get("status", "active"), company_id=g.company_id, user_id=session["user_id"]
                 )
-
-            flash("Machine added.")
-            return redirect(url_for("machine.machine_profile", machine_id=machine_id))
-
-        except sqlite3.IntegrityError as e:
-            conn.rollback()
-
-            error_text = str(e)
-
-            if "Machine.unit_number" in error_text:
-                flash("Unit number already exists.")
-            elif "Machine.serial_number" in error_text:
-                flash("Serial number already exists.")
-            elif "Machine.vin_number" in error_text:
-                flash("VIN number already exists.")
-            else:
+            except PermissionError:
+                return "Forbidden", 403
+            except ValueError as error:
+                flash(str(error))
+            except sqlite3.Error:
                 flash("Unable to save machine.")
-            return redirect (url_for("machine.add_machine"))
+            else:
+                flash("Machine added.")
+                return redirect(url_for("machine.machine_profile", machine_id=machine_id))
+    return render_template("add_machine.html", user=session, machine=None)
 
-        except Exception as e:
-            conn.rollback()
-            print("ADD MACHINE ERROR:", e)
-            flash(f"Error adding machine: {e}")
-            return redirect(url_for("machine.add_machine"))
 
-        finally:
-            conn.close()
+@machine_bp.route("/machines/<int:machine_id>/edit", methods=["GET", "POST"])
+@permission_required("machines.view", "machines.edit")
+@management_form
+def edit_machine_route(machine_id):
+    with closing(get_connection()) as conn:
+        machine = get_machine_by_id(conn, machine_id, company_id=g.company_id)
+        if not machine:
+            return "Machine not found", 404
+        if request.method == "POST":
+            try:
+                edit_machine(conn, machine_id, session["user_id"], request.form, company_id=g.company_id)
+            except PermissionError:
+                return "Forbidden", 403
+            except ValueError as error:
+                flash(str(error))
+            except sqlite3.Error:
+                flash("Unable to save machine.")
+            else:
+                flash("Machine updated.")
+                return redirect(url_for("machine.machine_profile", machine_id=machine_id))
+        return render_template("add_machine.html", user=session, machine=machine)
 
-    return render_template("add_machine.html", user=session)
+
+@machine_bp.route("/machines/<int:machine_id>/active", methods=["POST"])
+@permission_required("machines.view", "machines.edit")
+@management_form
+def machine_active(machine_id):
+    active = request.form.get("active")
+    if active not in ("0", "1"):
+        return "Invalid activation request", 400
+    with closing(get_connection()) as conn:
+        try:
+            set_machine_active(conn, machine_id, session["user_id"], active == "1", company_id=g.company_id)
+        except LookupError:
+            return "Machine not found", 404
+        except PermissionError:
+            return "Forbidden", 403
+        except ValueError as error:
+            flash(str(error))
+        except sqlite3.Error:
+            flash("Machine status could not be saved.")
+        else:
+            flash("Machine status updated.")
+    return redirect(url_for("machine.machine_profile", machine_id=machine_id))
+
 
 @machine_bp.route("/manager/machines/<int:machine_id>/checklist", methods=["GET"])
 @permission_required("machines.view", "checklists.manage")
+@management_form
 def manage_machine_checklist(machine_id):
 
     conn = get_connection()
@@ -183,6 +190,7 @@ def manage_machine_checklist(machine_id):
 
 @machine_bp.route("/manager/machines/<int:machine_id>/checklist/add", methods=["POST"])
 @permission_required("machines.view", "checklists.manage")
+@management_form
 def add_machine_checklist_item(machine_id):
 
     selected_item_ids = request.form.getlist("master_item_ids")
@@ -199,29 +207,17 @@ def add_machine_checklist_item(machine_id):
         conn.close()
         return "Checklist item not found", 404
 
-    for item_id in selected_item_ids:
-        add_item_to_machine_checklist(conn, machine_id, int(item_id), company_id=g.company_id)
-
-    if new_item_name:
-        new_master_item= create_master_checklist_item(
-            conn,
-            new_item_name,
-            new_item_description,
-            company_id=g.company_id
-        )
-        add_item_to_machine_checklist(
-            conn,
-            machine_id,
-            new_master_item["item_id"],
-            company_id=g.company_id
-        )
-
-    conn.close()
+    try:
+        add_checklist_items(conn, machine_id, selected_item_ids, new_item_name, new_item_description,
+                            company_id=g.company_id)
+    finally:
+        conn.close()
 
     return redirect(url_for("machine.manage_machine_checklist", machine_id=machine_id))
 
 @machine_bp.route("/manager/machine-checklist/remove", methods=["POST"])
 @permission_required("machines.view", "checklists.manage")
+@management_form
 def remove_machine_checklist_item():
 
     machine_checklist_item_id = request.form.get("machine_checklist_item_id")
@@ -240,6 +236,7 @@ def remove_machine_checklist_item():
 
 @machine_bp.route("/machines/<int:machine_id>/maintenance/add", methods=["GET", "POST"])
 @permission_required("machines.view", "maintenance.view", "maintenance.create")
+@management_form
 def add_machine_maintenance_schedule(machine_id):
 
     conn = get_connection()
@@ -259,7 +256,7 @@ def add_machine_maintenance_schedule(machine_id):
 
         if not name or not interval_type or not interval_value:
             conn.close()
-            flash("Name, interval type, and intervale value are required.")
+            flash("Name, interval type, and interval value are required.")
             return redirect(url_for("machine.add_machine_maintenance_schedule", machine_id=machine_id))
 
         try:
@@ -272,15 +269,17 @@ def add_machine_maintenance_schedule(machine_id):
                 interval_value=float(interval_value),
                 last_completed_meter=float(start_meter) if start_meter else None,
                 last_completed_date=start_date,
+                user_id=session["user_id"],
                 company_id=g.company_id
             )
 
             flash("Maintenance schedule added.")
             return redirect(url_for("machine.machine_profile", machine_id=machine_id))
 
-        except Exception as e:
-            conn.rollback()
-            flash(f"Error adding maintenance schedule: {e}")
+        except PermissionError:
+            return "Forbidden", 403
+        except (ValueError, sqlite3.Error) as error:
+            flash(str(error) if isinstance(error, ValueError) else "Check the schedule name and try again.")
             return redirect(url_for("machine.add_machine_maintenance_schedule", machine_id=machine_id))
 
         finally:

@@ -11,6 +11,7 @@
             <div>
                 <h1>Maintenance Dashboard</h1>
                 {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
             </div>
         </div>
 
@@ -53,7 +54,7 @@
 
                             <td>
                                 {% if item.interval_type in ["hours", "miles"] %}
-                                    {{ item.last_completed_meter or "N/A" }}
+                                    {{ item.last_completed_meter if item.last_completed_meter is not none else "N/A" }}
                                 {% else %}
                                     {{ item.last_completed_date or "N/A" }}
                                 {% endif %}
@@ -63,20 +64,12 @@
                                 {% if item.interval_type in ["hours", "miles"] %}
                                     {{ item.next_due_meter or "N/A" }}
                                 {% else %}
-                                    {{ item.next_due_date or "N/A" }}
+                                    {{ item.next_due_date[:10] if item.next_due_date else "N/A" }}
                                 {% endif %}
                             </td>
 
                             <td>
-                                {% if item.remaining_meter is not none %}
-                                    {% if item.remaining_meter < 0 %}
-                                        Overdue by {{ item.remaining_meter * -1 }} {{ item.interval_type }}
-                                    {% else %}
-                                        {{ item.remaining_meter }} {{ item.interval_type }}
-                                    {% endif %}
-                                {% else %}
-                                    N/A 
-                                {% endif %}
+                                {% include "partials/maintenance_due.html" %}
                             </td>
 
                             <td>
@@ -89,9 +82,27 @@
                                         Work order open
                                     {% endif %}
                                 {% else %}
+                                    {% if has_permission("maintenance.edit") and has_permission("machines.view") %}
+                                    <details>
+                                        <summary>Edit Schedule</summary>
+                                        <form method="POST" action="{{ url_for('maintenance.edit_schedule', maintenance_id=item.maintenance_id) }}">
+                                            <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
+                                            <label>Name <input name="name" value="{{ item.name }}" required></label>
+                                            <label>Description <textarea name="description">{{ item.description or '' }}</textarea></label>
+                                            <label>Interval ({{ item.interval_type }})
+                                                <input type="number" name="interval_value" value="{{ item.interval_value }}"
+                                                       min="0.01" step="{{ '1' if item.interval_type == 'days' else '0.01' }}" required>
+                                            </label>
+                                            <button type="submit">Save Schedule</button>
+                                            <button type="submit" name="action" value="deactivate"
+                                                    onclick="return confirm('Deactivate this schedule?')">Deactivate</button>
+                                        </form>
+                                    </details>
+                                    {% endif %}
                                     {% if has_permission("work_orders.view") and has_permission("work_orders.create") %}
                                     <form method="POST"
                                           action="{{ url_for('maintenance.create_maintenance_work_order_route', maintenance_id=item.maintenance_id) }}">
+                                        <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
                                         <button type="submit">Create Work Order</button>
                                     </form>
                                     {% endif %}

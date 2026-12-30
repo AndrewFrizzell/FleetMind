@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 from flask import (
     g,
     Blueprint,
@@ -10,17 +12,12 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import has_permission, permission_required
+from routes.auth_helpers import has_permission, permission_required, management_form
 
 from logic_mods.parts import (
-    add_work_order_part,
-    get_all_work_order_parts,
-    update_work_order_part_status,
+    NEXT_PART_STATUS,
     get_work_order_part_by_id,
     get_open_part_requests,
-    update_work_order_part_details,
-    link_catalog_part_to_request,
-    add_part_machine_compatibilities,
     get_catalog_part_by_id,
     get_compatible_machines_for_part,
     get_part_request_history
@@ -28,12 +25,13 @@ from logic_mods.parts import (
 
 from logic_mods.work_orders import (
     get_work_order_by_id,
-    add_work_order_event,
-    update_work_order_status
+    record_part_change,
+    record_catalog_link,
+    request_work_order_part
 )
 
 from logic_mods.part_catalog import (
-    get_all_parts,
+    edit_part,
     search_parts,
     get_part_by_id,
     create_part,
@@ -50,11 +48,12 @@ part_bp = Blueprint("part", __name__)
 
 @part_bp.route("/work-orders/<int:work_order_id>/parts/add", methods=["POST"])
 @permission_required("work_orders.view", "work_orders.change_status", "parts.view", "parts.add")
+@management_form
 def add_work_order_part_route(work_order_id):
 
     part_number = request.form.get("part_number", "").strip()
     description = request.form.get("description", "").strip()
-    quantity = request.form.get("quantity") or 1
+    quantity = request.form.get("quantity", "1")
     status = request.form.get("status") or "needed"
     note = request.form.get("note", "").strip()
 
@@ -76,40 +75,15 @@ def add_work_order_part_route(work_order_id):
         return "Work order not found", 404
 
     try:
-        add_work_order_part(
-            conn,
-            work_order_id,
-            part_number,
-            description,
-            float(quantity),
-            status,
-            note,
-            part_id=None,
-            company_id=g.company_id
-        )
-
-        update_work_order_status(
-            conn,
-            work_order_id,
-            "waiting_on_parts",
-            company_id=g.company_id
-        )
-
-        add_work_order_event(
-            conn,
-            work_order_id,
-            "part_added",
-            f"Part requested: {description} | Qty: {quantity} | Status: {status}",
-            session["user_id"],
-            company_id=g.company_id
-        )
-
-        flash("Part request added. Work order moved to Waiting on Parts.")
-
-    except Exception as e:
-        conn.rollback()
-        print("ADD PART ERROR:", e)
-        flash(f"Error adding part: {e}")
+        request_work_order_part(conn, work_order_id, session["user_id"], part_number, description,
+                                float(quantity), status, note, company_id=g.company_id)
+        flash("Part request added. Work order is waiting on parts.")
+    except PermissionError:
+        return "Forbidden", 403
+    except ValueError as error:
+        flash(str(error))
+    except sqlite3.Error:
+        flash("Part request could not be saved.")
 
     finally:
         conn.close()
@@ -124,6 +98,7 @@ def add_work_order_part_route(work_order_id):
 
 @part_bp.route("/work-orders/<int:work_order_id>/parts/<int:part_id>/status", methods=["POST"])
 @permission_required("work_orders.view", "parts.view", "parts.change_status")
+@management_form
 def update_work_order_part_status_route(work_order_id, part_id):
 
     status = request.form.get("status")
@@ -139,27 +114,17 @@ def update_work_order_part_status_route(work_order_id, part_id):
         conn.close()
         return "Part request not found", 404
 
-    update_work_order_part_status(
-        conn,
-        part_id,
-        status,
-        company_id=g.company_id
-    )
-
-    part_label = part["part_number"] or part["description"]
-
-    add_work_order_event(
-        conn,
-        work_order_id,
-        "part_status_updated",
-        f"Part {part_label} status updated to {status}.",
-        session["user_id"],
-        company_id=g.company_id
-    )
-
-    conn.close()
-
-    flash("Part status updated.")
+    try:
+        record_part_change(conn, work_order_id, part_id, session["user_id"], status, company_id=g.company_id)
+        flash("Part status updated.")
+    except PermissionError:
+        return "Forbidden", 403
+    except ValueError as error:
+        flash(str(error))
+    except sqlite3.Error:
+        flash("Part status could not be saved.")
+    finally:
+        conn.close()
     return redirect(url_for("work_order.work_order_detail", work_order_id=work_order_id))
 
 
@@ -169,7 +134,7 @@ def manager_parts():
 
     conn = get_connection()
 
-    parts = get_all_parts(conn, company_id=g.company_id)
+    parts = search_parts(conn, request.args.get("q", ""), company_id=g.company_id)
 
     conn.close()
 
@@ -195,6 +160,7 @@ def manager_part_request():
 
 @part_bp.route("/part-requests/<int:work_order_part_id>", methods=["GET", "POST"])
 @permission_required("parts.view", "work_orders.view", "machines.view", "parts.edit")
+@management_form
 def manage_part_request(work_order_part_id):
 
     conn = get_connection()
@@ -203,6 +169,10 @@ def manage_part_request(work_order_part_id):
     if part is None:
         conn.close()
         return "Part request not found.", 404
+
+    if part["work_order_status"] in ("repair_complete", "closed") or part["status"] == "installed":
+        conn.close()
+        return redirect(url_for("work_order.work_order_detail", work_order_id=part["work_order_id"]))
 
     catalog_parts = get_parts_for_machine(
         conn,
@@ -222,7 +192,7 @@ def manage_part_request(work_order_part_id):
     if request.method == "POST":
         part_number = (request.form.get("part_number") or "").strip()
         description = (request.form.get("description") or "").strip()
-        quantity = request.form.get("quantity") or 1
+        quantity = request.form.get("quantity", part["quantity"])
         status = request.form.get("status") or part["status"]
         if status != part["status"] and not has_permission("parts.change_status"):
             conn.close()
@@ -234,28 +204,19 @@ def manage_part_request(work_order_part_id):
             flash("Description is required.")
             return redirect(url_for("part.manage_part_request", work_order_part_id=work_order_part_id))
 
-        update_work_order_part_details(
-            conn,
-            work_order_part_id,
-            part_number,
-            description,
-            float(quantity),
-            status,
-            note,
-            company_id=g.company_id
-        )
-
-        add_work_order_event(
-            conn,
-            part["work_order_id"],
-            "part_request_updated",
-            f"Part request updated: {description} | status: {status}",
-            session["user_id"],
-            company_id=g.company_id
-        )
-
-        flash("Part request update.")
-        conn.close()
+        try:
+            record_part_change(conn, part["work_order_id"], work_order_part_id, session["user_id"],
+                               status, company_id=g.company_id,
+                               details=(part_number, description, float(quantity), note))
+            flash("Part request updated.")
+        except PermissionError:
+            return "Forbidden", 403
+        except ValueError as error:
+            flash(str(error))
+        except sqlite3.Error:
+            flash("Part request could not be saved.")
+        finally:
+            conn.close()
 
         return redirect(url_for("work_order.work_order_detail", work_order_id=part["work_order_id"]))
 
@@ -266,11 +227,13 @@ def manage_part_request(work_order_part_id):
         user=session,
         part=part,
         catalog_parts=catalog_parts,
+        next_status=NEXT_PART_STATUS.get(part["status"]),
         linked_part=linked_part
     )
 
 @part_bp.route("/manager/parts/add", methods=["GET", "POST"])
 @permission_required("parts.view", "parts.add", "parts.catalog_create", "machines.view")
+@management_form
 def add_catalog_part():
 
     conn = get_connection()
@@ -310,10 +273,7 @@ def add_catalog_part():
             manufacturer = (request.form.get("manufacturer") or "").strip()
             unit_of_measure = (request.form.get("unit_of_measure") or "each").strip()
             default_cost = request.form.get("default_cost") or None
-            machine_ids = request.form.getlist(
-                "machine_ids",
-                type=int
-            )
+            machine_ids = [int(value) for value in request.form.getlist("machine_ids")]
 
             if not name:
                 flash("Part name is required.")
@@ -329,29 +289,18 @@ def add_catalog_part():
             if not set(machine_ids).issubset(available_ids):
                 return "Machine not found", 404
 
-            part_id = create_part(
+            create_part(
                 conn,
                 part_number=part_number,
                 name=name,
                 description=description,
                 manufacturer=manufacturer,
                 unit_of_measure=unit_of_measure,
-                default_cost=(
-                    float(default_cost)
-                    if default_cost
-                    else None
-                ),
+                default_cost=default_cost,
+                machine_ids=machine_ids,
+                user_id=session["user_id"],
                 company_id=g.company_id
             )
-
-            add_part_machine_compatibilities(
-                conn,
-                part_id,
-                machine_ids,
-                company_id=g.company_id
-            )
-
-            conn.commit()
 
             flash("Catalog part added.", "success")
 
@@ -376,9 +325,11 @@ def add_catalog_part():
             machines=machines
         )
 
-    except ValueError:
+    except PermissionError:
+        return "Forbidden", 403
+    except ValueError as error:
         conn.rollback()
-        flash("Default cost must be a valid number.", "error")
+        flash(str(error), "error")
 
         return redirect(
             url_for(
@@ -387,9 +338,9 @@ def add_catalog_part():
             )
         )
 
-    except Exception as e:
+    except sqlite3.Error:
         conn.rollback()
-        flash(f"Error adding catalog part: {e}", "error")
+        flash("Could not add catalog part.", "error")
 
         return redirect(
             url_for(
@@ -406,6 +357,7 @@ def add_catalog_part():
     "/part-request/<int:work_order_part_id>/link-catalog", methods=["POST"]
 )
 @permission_required("parts.view", "work_orders.view", "machines.view", "parts.edit")
+@management_form
 def link_catalog_part_route(work_order_part_id):
 
     catalog_part_id = request.form.get("catalog_part_id")
@@ -422,44 +374,15 @@ def link_catalog_part_route(work_order_part_id):
     conn = get_connection()
 
     try:
-        part_request = get_work_order_part_by_id(
-            conn,
-            work_order_part_id,
-            company_id=g.company_id
-        )
-        if part_request is None:
-            return "Part request not found", 404
-
-        linked_part = get_part_by_id(conn, catalog_part_id, company_id=g.company_id)
-        if linked_part is None:
-            return "Catalog part not found", 404
-
-        link_catalog_part_to_request(
-            conn,
-            work_order_part_id,
-            int(catalog_part_id),
-            company_id=g.company_id
-        )
-
-        add_work_order_event(
-            conn,
-            part_request["work_order_id"],
-            "catalog_part_linked",
-            (
-                f"Part request linked to catalog part: "
-                f"{linked_part['part_number'] or 'No part number'} "
-                f"-{linked_part['name']}"
-            ),
-            session["user_id"],
-            company_id=g.company_id
-        )
-
+        record_catalog_link(conn, work_order_part_id, int(catalog_part_id), session["user_id"],
+                            company_id=g.company_id)
         flash("Catalog part linked.")
-
-    except Exception as e:
-        conn.rollback()
-        print("LINK CATALOG PART ERROR:", e)
-        flash(f"Error linking catalog part: {e}")
+    except PermissionError:
+        return "Forbidden", 403
+    except (LookupError, ValueError):
+        return "Part not found", 404
+    except sqlite3.Error:
+        flash("Catalog part could not be linked.")
 
     finally:
         conn.close()
@@ -473,6 +396,7 @@ def link_catalog_part_route(work_order_part_id):
 
 @part_bp.route("/manager/parts/<int:part_id>")
 @permission_required("parts.view")
+@management_form
 def catalog_part_detail(part_id):
 
     conn = get_connection()
@@ -500,3 +424,32 @@ def catalog_part_detail(part_id):
 
     finally:
         conn.close()
+
+
+@part_bp.route("/manager/parts/<int:part_id>/edit", methods=["GET", "POST"])
+@permission_required("parts.view", "parts.edit", "machines.view")
+@management_form
+def edit_catalog_part(part_id):
+    with closing(get_connection()) as conn:
+        part = get_part_by_id(conn, part_id, company_id=g.company_id)
+        if not part or not part["active"]:
+            return "Part not found", 404
+        machines = get_all_machines(conn, company_id=g.company_id)
+        if request.method == "POST":
+            try:
+                ids = {int(value) for value in request.form.getlist("machine_ids")}
+                if not ids.issubset({machine["machine_id"] for machine in machines}):
+                    return "Machine not found", 404
+                edit_part(conn, part_id, session["user_id"], request.form, ids, company_id=g.company_id)
+                return redirect(url_for("part.catalog_part_detail", part_id=part_id))
+            except LookupError:
+                return "Part not found", 404
+            except PermissionError:
+                return "Forbidden", 403
+            except ValueError as error:
+                flash(str(error))
+            except sqlite3.Error:
+                flash("Could not update the catalog part.")
+        links = get_compatible_machines_for_part(conn, part_id, company_id=g.company_id)
+        return render_template("add_catalog_part.html", part=part, machines=machines,
+                               selected=[row["machine_id"] for row in links], user=session)

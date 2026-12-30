@@ -56,10 +56,42 @@ Check off each milestone only after completing and verifying it. Record the veri
 
   On December 29, 2026, the approved [owner migration](PERMISSION_MATRIX.md#verified-demo-owner-migration) designated company 1 membership 1 (user 6) as the protected owner. The verified backup is `~/FleetMindBackups/fleetmind-pre-owner-20261229-140907.db`. All 366 original application records, including 29 definitions and 53 grants, matched the backup. Integrity and foreign keys passed. The audit table started empty. All 52 automated tests and 24 read-only administration page checks passed across the four demo accounts.
 
-- [ ] 7. Inspection and machine fault reliability
-- [ ] 8. Work-order workflow completion
-- [ ] 9. Machine and job management
-- [ ] 10. Parts and preventative maintenance
+- [x] 7. Inspection and machine fault reliability
+  - [x] Verify opening, resuming, updating and closing with decimal meter validation and retained responses.
+  - [x] Verify atomic submissions, simultaneous operators, rollback, repeated repairs, escalation and machine state.
+  - [x] Back up and migrate the working database and verify the approved repair safeguards.
+  - [x] Implement and test [abandoned inspection resolution](PERMISSION_MATRIX.md#abandoned-inspection-procedure) on temporary databases.
+  - [x] Deploy the resolution table, validation trigger and permission definition with an audited grant exclusively to the verified demo owner.
+
+  On December 29, 2026, the verified backup `~/FleetMindBackups/fleetmind-pre-inspection-20261229-173440.db` preceded the reliability migration. All 387 application rows across 23 tables, 62 grants, 56 triggers and sequence values matched the backup. The legacy fault index was replaced with unique indexes for open inspections, open faults and linked repair orders. All 21 indexes matched the rehearsal. Integrity and foreign keys passed.
+
+  On December 29, 2026, the verified backup `~/FleetMindBackups/fleetmind-pre-abandoned-20261229-174224.db` preceded the abandoned inspection rollout. All 387 original records were preserved. Integrity and foreign keys passed. The database now contains 30 definitions and 63 grants. PermissionChange entry 10 records the migration grant to company 1, membership 1, user 6. All 71 tests passed. Read-only checks across five company accounts showed the resolution control only to the owner. Inspection 5 remained open and unchanged for manual testing.
+
+- [x] 8. Work-order workflow completion
+  - [x] Verify manual and inspection-created repairs, assignment, reassignment and independent permissions.
+  - [x] Enforce [work-order transitions](PERMISSION_MATRIX.md#work-order-transitions), repair completion before closure and protection against late parts requests.
+  - [x] Verify concurrent completion, maintenance resets, event history and rollback.
+
+  On December 29, 2026, all 80 automated tests passed. A temporary database copy passed 60 list and detail access checks across five memberships, including one disabled membership. A manual repair went through assignment, comment, parts request, completion and closure. Existing histories were preserved. No database migration or new grants were needed.
+
+- [x] 9. Machine and job management
+  - [x] Verify scoped machine editing, activation, identifier validation, meter safeguards and fault preservation.
+  - [x] Verify job editing, eligible reassignment, activation, batch moves, both timelines and historical inspection links.
+  - [x] Verify CSRF protection, company isolation, rollback and concurrent deactivation safeguards.
+  - [x] Deploy [jobs.edit](PERMISSION_MATRIX.md#machine-and-job-management) exclusively to the verified demo owner and verify assignment eligibility with `jobs.view` and `jobs.assign_machines`.
+
+  On December 29, 2026, all 90 tests passed. The verified backup `~/FleetMindBackups/fleetmind-pre-jobs-edit-20261229-204456.db` preceded deployment. All 391 original records matched the backup, including three machines and one job. Integrity and foreign keys passed. PermissionChange entry 11 records the grant to company 1, membership 1, user 6. Totals reached 31 definitions and 64 grants.
+
+- [x] 10. Parts and preventative maintenance
+  - [x] Verify sequential parts fulfillment, catalog search, editing, compatibility and deactivation with request history preserved.
+  - [x] Verify hours, miles and calendar schedules, due displays, schedule changes and one reset per completion.
+  - [x] Verify concurrent order generation, rollback, CSRF protection, individual permissions and company isolation.
+  - [x] Rehearse the migration on a temporary database copy.
+  - [x] Deploy [the maintenance migration](PERMISSION_MATRIX.md#parts-and-preventative-maintenance) and audit the initial owner-only grant.
+  - [x] Verify fresh creation and replay the complete migration sequence on a temporary copy of the pre-company backup.
+
+  On December 29, 2026, the verified backup `~/FleetMindBackups/fleetmind-pre-maintenance-20261229-211855.db` preceded deployment. All 394 original records were preserved, including 3 schedules, 13 requests and 7 compatibility links. All links remain enabled. Foreign keys and integrity passed. The database contains 32 definitions and 65 grants. PermissionChange entry 12 records the owner grant. Fresh and fully migrated schemas matched. All 99 automated tests passed. Read-only checks across four approved accounts showed schedule editing only to the owner.
+
 - [ ] 11. Security hardening
 - [ ] 12. Automated testing
 - [ ] 13. Production deployment and database backups

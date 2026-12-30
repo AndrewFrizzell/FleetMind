@@ -19,7 +19,7 @@
         <div class="card">
             <h2>My Jobs</h2>
 
-            {% if has_permission("jobs.create") %}
+            {% if has_permission("jobs.create") and has_permission("jobs.assign_machines") %}
             <a href="{{ url_for('job.foreman_add_job') }}">
                 Create New Job
             </a>

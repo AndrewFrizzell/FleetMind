@@ -47,7 +47,7 @@
                                     You
                                 {% endif %}
                             </td>
-                            <td>{{ "Yes" if inspection.passed == 1 else "No"}}</td>
+                            <td>{{ "Abandoned" if inspection.status == "abandoned" else ("Yes" if inspection.passed == 1 else "No")}}</td>
                             <td>{{ inspection.notes }}</td>
                             <td>
                                 {% if has_permission("machines.view") %}

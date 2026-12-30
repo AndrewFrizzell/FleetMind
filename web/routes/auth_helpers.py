@@ -1,7 +1,9 @@
+import hmac
+import secrets
 from contextlib import closing
 from functools import wraps
 
-from flask import g, redirect, render_template, session, url_for
+from flask import request, g, redirect, render_template, session, url_for
 
 from fleetmind_db import get_connection
 from logic_mods.company import get_company_user_permissions, require_member
@@ -76,3 +78,20 @@ def permission_required(*keys, any_of=()):
         return wrapper
 
     return decorate
+
+
+def management_form(view_func):
+    """Protect management forms after the selected membership has been validated."""
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        if "management_nonce" not in session:
+            session["management_nonce"] = secrets.token_hex(32)
+        context = f"{session['user_id']}:{g.company_id}"
+        g.management_token = hmac.new(session["management_nonce"].encode(), context.encode(), "sha256").hexdigest()
+        if request.method == "POST":
+            token = request.form.get("csrf_token", "")
+            if not token.isascii() or not secrets.compare_digest(token, g.management_token):
+                return "Invalid form token. Reload the page and try again.", 400
+        return view_func(*args, **kwargs)
+
+    return wrapper

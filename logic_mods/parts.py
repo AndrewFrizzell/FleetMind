@@ -1,9 +1,29 @@
+import math
+
 from logic_mods.company import (
     company_write,
     pending_company_write,
     require_machine,
     require_work_order
 )
+
+NEXT_PART_STATUS = {"needed": "ordered", "ordered": "received", "received": "installed"}
+
+
+def _validate_request(description, quantity):
+    if not description.strip() or not math.isfinite(quantity) or quantity <= 0 or round(quantity, 2) != quantity:
+        raise ValueError("Enter a description and a positive quantity with at most two decimal places.")
+
+
+def _validate_change(conn, request_id, status, company_id):
+    part = get_work_order_part_by_id(conn, request_id, company_id=company_id)
+    if part is None:
+        return
+    if part["status"] == "installed" or part["work_order_status"] in ("repair_complete", "closed"):
+        raise ValueError("Completed requests are read-only.")
+    if status != part["status"] and status != NEXT_PART_STATUS.get(part["status"]):
+        raise ValueError("Advance the part request one step at a time.")
+
 
 @pending_company_write
 def add_work_order_part(
@@ -18,8 +38,20 @@ def add_work_order_part(
     *, company_id
 ):
     require_work_order(conn, company_id, work_order_id)
-    if part_id is not None and get_catalog_part_by_id(conn, part_id, company_id=company_id) is None:
-        raise ValueError("Catalog part not found.")
+    _validate_request(description, quantity)
+    if status != "needed":
+        raise ValueError("New requests must start at Needed.")
+    if conn.execute("""
+        SELECT 1 FROM WorkOrder w JOIN Machine m ON m.machine_id = w.machine_id
+        WHERE m.company_id = ? AND w.work_order_id = ? AND w.status IN ('repair_complete', 'closed')
+    """, (company_id, work_order_id)).fetchone():
+        raise ValueError("Cannot request parts for completed or closed work orders.")
+    if part_id is not None:
+        machine = conn.execute("""
+            SELECT w.machine_id FROM WorkOrder w JOIN Machine m USING(machine_id)
+            WHERE m.company_id=? AND w.work_order_id=?
+        """, (company_id, work_order_id)).fetchone()
+        _require_compatible(conn, part_id, machine[0], company_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -66,7 +98,9 @@ def get_work_order_parts(conn, work_order_id, *, company_id):
 
     return cur.fetchall()
 
+@company_write
 def update_work_order_part_status(conn, work_order_part_id, status, *, company_id):
+    _validate_change(conn, work_order_part_id, status, company_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -80,7 +114,6 @@ def update_work_order_part_status(conn, work_order_part_id, status, *, company_i
             AND work_order_part_id = ?
     """, (status, company_id, work_order_part_id))
 
-    conn.commit()
 
 def get_work_order_part_by_id(conn, work_order_part_id, *, company_id):
     cur = conn.cursor()
@@ -88,6 +121,7 @@ def get_work_order_part_by_id(conn, work_order_part_id, *, company_id):
     cur.execute("""
         SELECT 
             wop.*,
+            wo.status AS work_order_status,
             wo.machine_id,
             m.unit_number,
             m.make,
@@ -169,12 +203,13 @@ def get_open_part_requests(conn, *, company_id):
         JOIN Machine m
             ON wo.machine_id = m.machine_id
         WHERE m.company_id = ?
-            AND wop.status != 'installed'
+            AND wop.status != 'installed' AND wo.status NOT IN ('repair_complete','closed')
         ORDER BY wop.created_at DESC
     """, (company_id,))
 
     return cur.fetchall()
 
+@company_write
 def update_work_order_part_details(
         conn,
         work_order_part_id,
@@ -185,6 +220,8 @@ def update_work_order_part_details(
         note,
         *, company_id
 ):
+    _validate_request(description, quantity)
+    _validate_change(conn, work_order_part_id, status, company_id)
     cur = conn.cursor()
 
     cur.execute("""
@@ -210,7 +247,6 @@ def update_work_order_part_details(
         work_order_part_id
     ))
 
-    conn.commit()
 
 @company_write
 def link_catalog_part_to_request(
@@ -233,12 +269,13 @@ def link_catalog_part_to_request(
 
     if catalog_part is None:
         raise ValueError("Catalog part not found.")
-    
+    request = get_work_order_part_by_id(conn, work_order_part_id, company_id=company_id)
+    if not request:
+        return
+    _validate_change(conn, work_order_part_id, request["status"], company_id)
+    _require_compatible(conn, catalog_part_id, request["machine_id"], company_id)
     cur.execute("""
-        UPDATE WorkOrderPart
-        SET part_id = ?,
-            part_number = ?,
-            description = ?
+        UPDATE WorkOrderPart SET part_id = ?
         WHERE work_order_id IN (
             SELECT wo.work_order_id FROM WorkOrder wo
             JOIN Machine m ON m.machine_id = wo.machine_id
@@ -247,34 +284,28 @@ def link_catalog_part_to_request(
             AND work_order_part_id = ?
     """, (
         catalog_part["part_id"],
-        catalog_part["part_number"],
-        catalog_part["name"],
         company_id,
         work_order_part_id
     ))
 
 
+def _require_compatible(conn, part_id, machine_id, company_id):
+    if not conn.execute("""
+        SELECT 1 FROM PartMachineCompatibility pmc JOIN Part p USING(part_id)
+        WHERE pmc.machine_id=? AND pmc.part_id=? AND pmc.enabled=1 AND p.company_id=? AND p.active=1
+    """, (machine_id, part_id, company_id)).fetchone():
+        raise ValueError("Select an active compatible part.")
+
+
 @company_write
 def add_part_machine_campatibility(conn, part_id, machine_id, *, company_id):
-    require_machine(conn, company_id, machine_id)
-    if get_catalog_part_by_id(conn, part_id, company_id=company_id) is None:
-        raise ValueError("Catalog part not found.")
-    cur = conn.cursor()
-
-    cur.execute("""
-        INSERT OR IGNORE INTO PartMachineCompatibility(
-            part_id,
-            machine_id        
-        )
-        SELECT part_id, ?
-        FROM Part
-        WHERE company_id = ? AND part_id = ?
-    """, (machine_id, company_id, part_id))
+    add_part_machine_compatibilities(conn, part_id, [machine_id], company_id=company_id)
 
 
 @pending_company_write
 def add_part_machine_compatibilities(conn, part_id, machine_ids, *, company_id):
-    if get_catalog_part_by_id(conn, part_id, company_id=company_id) is None:
+    part = get_catalog_part_by_id(conn, part_id, company_id=company_id)
+    if not part or not part["active"]:
         raise ValueError("Catalog part not found.")
     machine_ids = list(machine_ids)
     for machine_id in machine_ids:
@@ -283,13 +314,14 @@ def add_part_machine_compatibilities(conn, part_id, machine_ids, *, company_id):
 
     for machine_id in machine_ids:
         cur.execute("""
-            INSERT OR IGNORE INTO PartMachineCompatibility (
+            INSERT INTO PartMachineCompatibility (
                 part_id,
                 machine_id        
             )
             SELECT part_id, ?
             FROM Part
             WHERE company_id = ? AND part_id = ?
+            ON CONFLICT(part_id,machine_id) DO UPDATE SET enabled=1
         """, (machine_id, company_id, part_id))
 
 def get_catalog_part_by_id(conn, part_id, *, company_id):
@@ -327,7 +359,7 @@ def get_compatible_machines_for_part(conn, part_id, *, company_id):
 
         WHERE m.company_id = ?
             AND pmc.part_id = ?
-            AND m.active = 1
+            AND pmc.enabled = 1
                 
         ORDER BY 
             m.unit_number
@@ -350,7 +382,7 @@ def get_part_request_history(conn, part_id, *, company_id):
                 
             wo.status AS work_order_status,
             wo.priority,
-            wo.created_at,
+            wop.created_at,
             wo.completed_at,
                 
             m.machine_id,

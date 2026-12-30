@@ -1,3 +1,7 @@
+import secrets
+import sqlite3
+from contextlib import closing
+
 from flask import (
     g,
     Blueprint,
@@ -10,25 +14,22 @@ from flask import (
 )
 
 from fleetmind_db import get_connection
-from routes.auth_helpers import has_permission, permission_required
+from routes.auth_helpers import has_permission, permission_required, management_form
 
+from logic_mods.machines import get_all_machines
+from logic_mods.permissions import can_change_work_order, work_order_status_options
 from logic_mods.work_orders import (
+    create_repair_work_order,
     get_all_work_orders,
     get_work_order_by_id,
     add_work_order_comment,
-    add_work_order_event,
     get_work_order_timeline,
-    update_work_order_status,
-    close_machine_fault_for_work_order,
+    record_status_change,
     assign_work_order_mechanic,
-
-)
-
-from logic_mods.machines import (
-    refresh_machine_operational_state
 )
 
 from logic_mods.parts import (
+    NEXT_PART_STATUS,
     get_work_order_parts,
 )
 
@@ -36,14 +37,11 @@ from logic_mods.users import (
     get_mechanics
 )
 
-from logic_mods.maintenance import (
-    complete_maintenance_schedule
-)
-
 work_order_bp = Blueprint("work_order", __name__)
 
 @work_order_bp.route("/work-orders/<int:work_order_id>")
 @permission_required("work_orders.view")
+@management_form
 def work_order_detail(work_order_id):
     conn = get_connection()
 
@@ -53,7 +51,8 @@ def work_order_detail(work_order_id):
     if has_permission("parts.view"):
         parts = get_work_order_parts(conn, work_order_id, company_id=g.company_id)
     mechanics = []
-    if has_permission("work_orders.assign"):
+    active = work_order is not None and work_order["status"] not in ("repair_complete", "closed")
+    if active and has_permission("work_orders.assign"):
         mechanics = get_mechanics(conn, company_id=g.company_id)
 
     conn.close()
@@ -67,6 +66,11 @@ def work_order_detail(work_order_id):
         work_order=work_order,
         timeline=timeline,
         parts=parts,
+        next_part_status=NEXT_PART_STATUS,
+        active=active,
+        status_options=work_order_status_options(work_order, session["user_id"], g.permissions),
+        can_request_parts=active and can_change_work_order(work_order, session["user_id"], g.permissions),
+        can_assign=active and has_permission("work_orders.assign"),
         mechanics=mechanics
     )
 
@@ -96,27 +100,16 @@ def assign_work_order_mechanic_route(work_order_id):
         return "Mechanic not found", 404
 
     try:
-        assign_work_order_mechanic(
-            conn,
-            work_order_id,
-            int(mechanic_id),
-            company_id=g.company_id
+        changed = assign_work_order_mechanic(
+            conn, work_order_id, int(mechanic_id), session["user_id"], company_id=g.company_id
         )
-
-        add_work_order_event(
-            conn,
-            work_order_id,
-            "mechanic_assigned",
-            f"Assigned to mechanic: {mechanic['name']}",
-            session["user_id"],
-            company_id=g.company_id
-        )
-
-        flash("Mechanic assigned.")
-
-    except Exception as e:
-        conn.rollback()
-        flash(f"Error assigning mechanic: {e}")
+        flash("Mechanic assigned." if changed else "This employee is already assigned.")
+    except PermissionError:
+        return "Forbidden", 403
+    except ValueError as error:
+        flash(str(error))
+    except sqlite3.Error:
+        flash("Assignment could not be saved.")
 
     finally:
         conn.close()
@@ -144,15 +137,12 @@ def add_work_order_comment_route(work_order_id):
         conn.close()
         return "Work order not found", 404
 
-    add_work_order_comment(
-        conn,
-        work_order_id,
-        session["user_id"],
-        comment,
-        company_id=g.company_id
-    )
-
-    conn.close()
+    try:
+        add_work_order_comment(conn, work_order_id, session["user_id"], comment, company_id=g.company_id)
+    except PermissionError:
+        return "Forbidden", 403
+    finally:
+        conn.close()
     flash("Comment added.")
     return redirect(url_for("work_order.work_order_detail", work_order_id=work_order_id))
 
@@ -165,6 +155,12 @@ def manager_work_orders():
 
     try:
         work_orders = get_all_work_orders(conn, company_id=g.company_id)
+
+        machines = []
+        if has_permission("work_orders.create") and has_permission("machines.view"):
+            machines = get_all_machines(conn, company_id=g.company_id)
+            if "repair_token" not in session:
+                session["repair_token"] = secrets.token_urlsafe(32)
 
         status_order = [
             "repair_complete",
@@ -193,6 +189,7 @@ def manager_work_orders():
 
         return render_template(
             "work_orders.html",
+            machines=machines,
             work_orders=work_orders,
             grouped_work_orders=grouped_work_orders,
             status_order=status_order,
@@ -205,6 +202,7 @@ def manager_work_orders():
 
 @work_order_bp.route("/work-orders/<int:work_order_id>/status", methods=["POST"])
 @permission_required("work_orders.view", any_of=("work_orders.change_status", "work_orders.close"))
+@management_form
 def update_work_order_status_route(work_order_id):
 
     new_status = request.form.get("status")
@@ -219,64 +217,15 @@ def update_work_order_status_route(work_order_id):
         return "Work order not found", 404
 
     try:
-        update_work_order_status(
-            conn,
-            work_order_id,
-            new_status,
-            company_id=g.company_id
-        )
+        changed = record_status_change(conn, work_order_id, new_status, session["user_id"], company_id=g.company_id)
+        flash("Work order status updated." if changed else "Status is already current.")
 
-        add_work_order_event(
-            conn,
-            work_order_id,
-            "status_updated",
-            f"Work order status changed to {new_status}.",
-            session["user_id"],
-            company_id=g.company_id
-        )
-
-        if new_status == "repair_complete":
-            machine_id = row["machine_id"]
-            if row["work_order_type"] == "repair":
-
-                close_machine_fault_for_work_order(
-                    conn,
-                    work_order_id,
-                    company_id=g.company_id
-                )
-                refresh_machine_operational_state(
-                    conn,
-                    machine_id,
-                    company_id=g.company_id
-                )
-                add_work_order_event(
-                    conn,
-                    work_order_id,
-                    "repair_complete",
-                    "Repair marked complete. Linked fault closed and machine status refreshed.",
-                    session["user_id"],
-                    company_id=g.company_id
-                )
-
-            elif row["work_order_type"] == "maintenance" and row["maintenance_id"]:
-                complete_maintenance_schedule(
-                    conn,
-                    row["maintenance_id"],
-                    company_id=g.company_id
-                )
-                add_work_order_event(
-                    conn,
-                    work_order_id,
-                    "maintenance_complete",
-                    "maintenance marked complete. Maintenance schedule was reset.",
-                    session["user_id"],
-                    company_id=g.company_id
-                )
-        flash("Work order status updated.")
-
-    except Exception as e:
-        conn.rollback()
-        flash(f"Error updating work order status: {e}")
+    except PermissionError:
+        return "Forbidden", 403
+    except ValueError as error:
+        flash(str(error))
+    except sqlite3.Error:
+        flash("Work order status could not be saved.")
 
     finally:
         conn.close()
@@ -287,3 +236,29 @@ def update_work_order_status_route(work_order_id):
             work_order_id=work_order_id
         )
     )
+
+
+@work_order_bp.route("/work-orders/create", methods=["POST"])
+@permission_required("work_orders.view", "work_orders.create", "machines.view")
+def create_repair():
+    token = request.form.get("csrf_token", "")
+    if not token or not token.isascii() or not secrets.compare_digest(token, session.get("repair_token", "")):
+        return "Reload the work order list before submitting.", 400
+    with closing(get_connection()) as conn:
+        try:
+            order_id, created = create_repair_work_order(
+                conn, request.form.get("machine_id", type=int), request.form.get("description"),
+                request.form.get("priority"), session["user_id"], company_id=g.company_id
+            )
+        except PermissionError:
+            return "Forbidden", 403
+        except LookupError:
+            return "Machine not found", 404
+        except ValueError as error:
+            flash(str(error))
+        except sqlite3.Error:
+            flash("Repair work order could not be saved.")
+        else:
+            flash("Repair work order created." if created else "Matching active repair already exists.")
+            return redirect(url_for("work_order.work_order_detail", work_order_id=order_id))
+    return redirect(url_for("work_order.manager_work_orders"))

@@ -244,6 +244,7 @@ def require_work_order(conn, company_id, work_order_id):
 
 
 ADMIN_KEYS = {"users.manage", "roles.manage", "company.settings"}
+OWNER_DELEGATED_KEYS = ADMIN_KEYS | {"inspections.resolve_abandoned"}
 
 
 def get_company_owner(conn, *, company_id):
@@ -290,7 +291,7 @@ def member_editor(conn, company_user_id, actor_id, *, company_id):
     assigned = {row["permission_key"] for row in current}
     protected = target["user_id"] in (owner, actor_id)
     can_manage = bool(owner and not protected and target["account_active"] == 1 and (
-        actor_id == owner or (not assigned.intersection(ADMIN_KEYS) and assigned <= keys)
+        actor_id == owner or (not assigned.intersection(OWNER_DELEGATED_KEYS) and assigned <= keys)
     ))
     approved = target["membership_status"] == "approved"
     actions = set()
@@ -313,7 +314,7 @@ def member_editor(conn, company_user_id, actor_id, *, company_id):
         revision = cur.fetchone()[0]
     permissions = get_all_permissions(conn)
     allowed = {row["permission_id"] for row in permissions
-               if actor_id == owner or row["permission_key"] in keys - ADMIN_KEYS}
+               if actor_id == owner or row["permission_key"] in keys - OWNER_DELEGATED_KEYS}
     return dict(target=target, owner=owner, actions=actions, permissions=permissions, revision=revision,
                 allowed=allowed, assigned={row["permission_id"] for row in current},
                 edit_role="roles.manage" in keys)
@@ -389,3 +390,10 @@ def manage_company_user(conn, company_user_id, actor_id, action, *, company_id,
             UPDATE CompanyUser SET membership_status = ?, active = ?
             WHERE company_id = ? AND company_user_id = ?
         """, (status, active, company_id, company_user_id))
+
+
+def require_permissions(conn, user_id, *keys, company_id):
+    member = require_member(conn, company_id, user_id)
+    grants = get_company_user_permissions(conn, member["company_user_id"], company_id=company_id)
+    if not set(keys).issubset({row["permission_key"] for row in grants}):
+        raise PermissionError

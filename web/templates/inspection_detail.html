@@ -12,6 +12,7 @@
             <div>
                 <h1>Inspection #{{ inspection.inspection_id }}</h1>
                 {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
             </div>
         </div>
 
@@ -19,12 +20,16 @@
             <h2>Inspection Info</h2>
 
             <p><strong>Status:</strong> {{ inspection.status }}</p>
-            <p><strong>Passed:</strong> {{ "Yes" if inspection.passed == 1 else "No" }}</p>
+            {% if inspection.status != "abandoned" %}
+                <p><strong>Passed:</strong> {{ "Yes" if inspection.passed == 1 else "No" }}</p>
+            {% endif %}
             <p><strong>Date:</strong> {{ inspection.inspection_date }}</p>
-            <p><strong>Closed:</strong> {{ inspection.closed_at or "Not Closed"}}</p>
+            {% if inspection.status != "abandoned" %}
+                <p><strong>Closed:</strong> {{ inspection.closed_at or "Not Closed" }}</p>
+            {% endif %}
 
-            <p><strong>Opening Meter:</strong> {{ inspection.opening_meter or "N/A" }}</p>
-            <p><strong>Closing Meter:</strong> {{ inspection.closing_meter or "N/A"}}</p>
+            <p><strong>Opening Meter:</strong> {{ inspection.opening_meter if inspection.opening_meter is not none else "N/A" }}</p>
+            <p><strong>Closing Meter:</strong> {{ inspection.closing_meter if inspection.closing_meter is not none else "N/A"}}</p>
 
             <p><strong>Operator:</strong> {{ inspection.operator_name }}</p>
             {% if has_permission("jobs.view") %}
@@ -78,6 +83,24 @@
                 <p>No checklist items saved.</p>
             {% endif %}
         </div>
+        {% if resolution %}
+            <div class="card">
+                <h2>Abandoned inspection</h2>
+                <p>Resolved by {{ resolution.resolver_name }} (user #{{ resolution.resolved_by }}) on {{ resolution.resolved_at }} UTC</p>
+                <p><strong>Reason:</strong> {{ resolution.reason }}</p>
+            </div>
+        {% elif csrf_token %}
+            <div class="card">
+                <h2>Resolve abandoned inspection</h2>
+                <p>The original operator no longer has eligible company membership. This action preserves the checklist and open faults. A new inspection will be required.</p>
+                <form method="post" action="{{ url_for('inspection.resolve_abandoned', inspection_id=inspection.inspection_id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <label for="reason">Administrative reason</label>
+                    <textarea id="reason" name="reason" rows="3" maxlength="1000" required></textarea>
+                    <button type="submit" class="danger">Mark abandoned</button>
+                </form>
+            </div>
+        {% endif %}
     </div>
     
 </body>

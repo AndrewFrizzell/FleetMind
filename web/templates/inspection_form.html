@@ -24,6 +24,7 @@
                 <p>Last updated meter reading: {{ machine.current_meter_reading }}</p>
 
                 {% if existing_inspection %}
+                    <input type="hidden" name="inspection_id" value="{{ existing_inspection.inspection_id }}">
                     <div class="card">
                         <p><strong>Open Inspection Active</strong></p>
                         <p>
@@ -35,7 +36,7 @@
                         <label><strong>Current/Ending Hours Meter</strong></label>
                         <br>
 
-                        <input type="number" name="current_meter" required>
+                        <input type="number" step="any" min="{{ machine.current_meter_reading }}" name="current_meter" required>
 
                         <br><br>
 
@@ -53,11 +54,12 @@
                     </div>
                 {% else %}
                     <div class="card">
+                        <input type="hidden" name="last_inspection_id" value="{{ last_inspection_id }}">
                         <p><strong>Opening Inspection</strong></p>
 
                         <label><strong>Opening hours/ meter</strong></label>
                         <br>
-                        <input type="number" name="opening_meter" required>
+                        <input type="number" step="any" min="{{ machine.current_meter_reading }}" name="opening_meter" required>
                     </div>
                 {% endif %}
 
@@ -65,13 +67,13 @@
                 <div class="form-group">
                     <label for="job_id">Jobs</label>
 
-                    <select name="job_id" id="job_id">
+                    <select name="job_id" id="job_id" {% if existing_inspection %}disabled{% endif %}>
                         <option value="">--- Select Job ---</option>
 
                         {% for job in jobs %}
                             <option 
                                 value="{{ job.job_id }}"
-                                {% if machine.current_job_id == job.job_id %}
+                                {% if (existing_inspection.job_id if existing_inspection else machine.current_job_id) == job.job_id %}
                                     selected
                                 {% endif %}
                             >
@@ -95,34 +97,36 @@
                     </tr>
 
                     {% for item in checklist_items %}
+                        {% set response = saved.get(item.name) %}
                         <tr>
                             <td>{{ item.name }}</td>
                             <td>{{ item.description }}</td>
                             <td>
                                 <input type="radio"
                                         name="item_{{ item.master_item_id }}"
-                                        value="pass"
+                                        value="pass" {% if response and response.passed %}checked{% endif %}
                                         required
                                         >
                             </td>
                             <td>
                                 <input type="radio"
                                         name="item_{{ item.master_item_id }}"
-                                        value="fail"
+                                        value="fail" {% if response and not response.passed %}checked{% endif %}
                                         >
                             </td>
                             <td>
                                 <input 
                                     type="text"
                                     name="note_{{ item.master_item_id }}"
-                                    placeholder="Explain faild item"    
+                                    value="{{ response.note or '' if response else '' }}"
+                                    placeholder="Explain failed item"
                                 >
                             </td>
                             <td>
                                 <select name="decision_{{ item.master_item_id }}">
                                     <option value="">N/A</option>
-                                    <option value="continue_running">Continue Running</option>
-                                    <option value="down">Down/ Do Not Operate</option>
+                                    <option value="continue_running" {% if response and response.operator_decision == "continue_running" %}selected{% endif %}>Continue Running</option>
+                                    <option value="down" {% if response and response.operator_decision == "down" %}selected{% endif %}>Down/ Do Not Operate</option>
                                 </select>
                             </td>
                         </tr>
@@ -136,12 +140,12 @@
 
                 <textarea name="notes"
                         rows="5"
-                        style="width: 100%;"></textarea>
+                        style="width: 100%;">{{ existing_inspection.notes or '' if existing_inspection else '' }}</textarea>
                 
                 <br><br>
 
                 <button type="submit" class="primary">
-                    Submit Inspeciton
+                    Submit Inspection
                 </button>
             </form>
         </div>

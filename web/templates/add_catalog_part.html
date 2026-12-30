@@ -13,7 +13,7 @@
         href="{{ url_for('static', filename='style.css') }}"
     >
 
-    <title>Add Catalog Part</title>
+    <title>{{ "Edit" if part else "Add" }} Catalog Part</title>
 </head>
 
 <body>
@@ -25,15 +25,16 @@
 
         <div class="header">
             <div>
-                <h1>Add Catalog Part</h1>
+                <h1>{{ "Edit" if part else "Add" }} Catalog Part</h1>
             </div>
         </div>
 
         <div class="card">
 
-            <h2>New Catalog Part</h2>
+            <h2>{{ "Edit" if part else "New" }} Catalog Part</h2>
 
             <form method="POST">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
 
                 {% if work_order_part_id %}
                     <input
@@ -53,7 +54,7 @@
                 <input
                     type="text"
                     id="part_number"
-                    name="part_number"
+                    name="part_number" value="{{ part.part_number if part and part.part_number is not none else '' }}"
                     style="width: 100%;"
                 >
 
@@ -69,7 +70,7 @@
                 <input
                     type="text"
                     id="name"
-                    name="name"
+                    name="name" value="{{ part.name if part and part.name is not none else '' }}"
                     required
                     style="width: 100%;"
                 >
@@ -88,7 +89,7 @@
                     name="description"
                     rows="4"
                     style="width: 100%;"
-                ></textarea>
+                >{{ (part.description or '') if part else '' }}</textarea>
 
                 <br><br>
 
@@ -102,7 +103,7 @@
                 <input
                     type="text"
                     id="manufacturer"
-                    name="manufacturer"
+                    name="manufacturer" value="{{ part.manufacturer if part and part.manufacturer is not none else '' }}"
                     style="width: 100%;"
                 >
 
@@ -119,13 +120,13 @@
                     id="unit_of_measure"
                     name="unit_of_measure"
                 >
-                    <option value="each">Each</option>
-                    <option value="box">Box</option>
-                    <option value="case">Case</option>
-                    <option value="gallon">Gallon</option>
-                    <option value="quart">Quart</option>
-                    <option value="foot">Foot</option>
-                    <option value="roll">Roll</option>
+                    <option value="each" {% if part and part.unit_of_measure == "each" %}selected{% endif %}>Each</option>
+                    <option value="box" {% if part and part.unit_of_measure == "box" %}selected{% endif %}>Box</option>
+                    <option value="case" {% if part and part.unit_of_measure == "case" %}selected{% endif %}>Case</option>
+                    <option value="gallon" {% if part and part.unit_of_measure == "gallon" %}selected{% endif %}>Gallon</option>
+                    <option value="quart" {% if part and part.unit_of_measure == "quart" %}selected{% endif %}>Quart</option>
+                    <option value="foot" {% if part and part.unit_of_measure == "foot" %}selected{% endif %}>Foot</option>
+                    <option value="roll" {% if part and part.unit_of_measure == "roll" %}selected{% endif %}>Roll</option>
                 </select>
 
                 <br><br>
@@ -140,7 +141,7 @@
                 <input
                     type="number"
                     id="default_cost"
-                    name="default_cost"
+                    name="default_cost" value="{{ part.default_cost if part and part.default_cost is not none else '' }}"
                     min="0"
                     step="0.01"
                 >
@@ -217,7 +218,7 @@
                                         <input
                                             type="checkbox"
                                             name="machine_ids"
-                                            value="{{ machine.machine_id }}"
+                                            value="{{ machine.machine_id }}" {% if selected and machine.machine_id in selected %}checked{% endif %}
                                         >
 
                                         <strong>
@@ -264,7 +265,7 @@
                     class="primary"
                     type="submit"
                 >
-                    Add Catalog Part
+                    {{ "Edit" if part else "Add" }} Catalog Part
                 </button>
 
 

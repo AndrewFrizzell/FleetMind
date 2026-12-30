@@ -215,3 +215,104 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(self.change(2, "profile", manager, company_employee_id="E").status_code, 302)
         self.assertEqual(self.change(2, "disable", manager).status_code, 302)
         self.assertEqual(self.client(7).get("/dashboard").status_code, 403)
+
+    def test_audited_owner_resolution_rollout(self):
+        from migrate_abandoned_inspections import migrate as rollout
+
+        self.db.executescript("""
+            DROP TABLE PermissionChange;
+            CREATE TABLE PermissionChange (
+                change_id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER NOT NULL,
+                actor_user_id INTEGER NOT NULL, target_user_id INTEGER NOT NULL,
+                permission_key TEXT NOT NULL, action TEXT NOT NULL,
+                changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CHECK(actor_user_id != target_user_id)
+            );
+            INSERT INTO PermissionChange(company_id,actor_user_id,target_user_id,permission_key,action)
+            VALUES(1,6,7,'users.manage','grant');
+            DELETE FROM Permission WHERE permission_key='inspections.resolve_abandoned';
+            UPDATE User SET email='wrong@example.org' WHERE user_id=6;
+        """)
+        before = list(self.db.iterdump())
+        with self.assertRaises(ValueError):
+            rollout(self.path, grant_demo_owner=True)
+        self.assertEqual(before, list(self.db.iterdump()))
+        self.db.execute("UPDATE User SET email='admin@fleetmind.test' WHERE user_id=6")
+        self.db.commit()
+        rollout(self.path, grant_demo_owner=True)
+        grants = self.db.execute("""
+            SELECT company_user_id FROM CompanyUserPermission JOIN Permission USING(permission_id)
+            WHERE permission_key='inspections.resolve_abandoned'
+        """)
+        self.assertEqual([row[0] for row in grants], [1])
+        self.assertEqual(list(map(tuple, self.db.execute("""
+            SELECT actor_user_id,target_user_id,migration_source FROM PermissionChange ORDER BY change_id
+        """))), [(6, 7, None), (None, 6, "migrate_abandoned_inspections.py")])
+        with self.assertRaises(ValueError):
+            rollout(self.path, grant_demo_owner=True)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("""
+                INSERT INTO PermissionChange(company_id,actor_user_id,target_user_id,permission_key,action)
+                VALUES(1,6,6,'users.manage','grant')
+            """)
+
+    def test_jobs_edit_owner_rollout(self):
+        from migrate_jobs_edit import install_owner_grant
+
+        self.db.executescript("""
+            DELETE FROM CompanyUserPermission WHERE permission_id =
+                (SELECT permission_id FROM Permission WHERE permission_key='jobs.edit');
+            DELETE FROM Permission WHERE permission_key='jobs.edit';
+            UPDATE User SET email='wrong@example.org' WHERE user_id=6;
+        """)
+        before = list(self.db.iterdump())
+        with self.assertRaises(ValueError), self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            install_owner_grant(self.db)
+        self.assertEqual(before, list(self.db.iterdump()))
+        with self.db:
+            self.db.execute("UPDATE User SET email='admin@fleetmind.test' WHERE user_id=6")
+            install_owner_grant(self.db)
+        self.assertEqual([r[0] for r in self.db.execute("""
+            SELECT company_user_id FROM CompanyUserPermission JOIN Permission USING(permission_id)
+            WHERE permission_key='jobs.edit'
+        """)], [1])
+        self.assertEqual(list(map(tuple, self.db.execute("""
+            SELECT target_user_id, action, migration_source FROM PermissionChange WHERE permission_key='jobs.edit'
+        """))), [(6, 'grant', 'migrate_jobs_edit.py')])
+        with self.assertRaises(ValueError), self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            install_owner_grant(self.db)
+
+    def test_owner_grants_after_general_permission_install(self):
+        from migrate_jobs_edit import install_owner_grant
+        from migrate_maintenance import migrate as maintenance
+
+        self.db.executescript("""
+            DELETE FROM CompanyUserPermission WHERE permission_id IN
+                (SELECT permission_id FROM Permission WHERE permission_key IN ('jobs.edit','maintenance.edit'));
+        """)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            install_owner_grant(self.db)
+        self.db.execute("UPDATE User SET email='wrong@example.org' WHERE user_id=6")
+        self.db.commit()
+        before = list(self.db.iterdump())
+        with self.assertRaises(ValueError):
+            maintenance(self.path, grant_demo_owner=True)
+        self.assertEqual(before, list(self.db.iterdump()))
+        self.db.execute("UPDATE User SET email='admin@fleetmind.test' WHERE user_id=6")
+        self.db.commit()
+        maintenance(self.path, grant_demo_owner=True)
+        self.assertEqual([row[0] for row in self.db.execute("""
+            SELECT company_user_id FROM CompanyUserPermission JOIN Permission USING(permission_id)
+            WHERE permission_key='maintenance.edit'
+        """)], [1])
+        self.assertEqual(list(map(tuple, self.db.execute("""
+            SELECT company_id, actor_user_id, target_user_id, action, migration_source
+            FROM PermissionChange WHERE permission_key='maintenance.edit'
+        """))), [(1, None, 6, 'grant', 'migrate_maintenance.py')])
+        before = list(self.db.iterdump())
+        with self.assertRaises(ValueError):
+            maintenance(self.path, grant_demo_owner=True)
+        self.assertEqual(before, list(self.db.iterdump()))

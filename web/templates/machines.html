@@ -38,7 +38,7 @@
                             <td>{{ m.make }}</td>
                             <td>{{ m.model }}</td>
                             <td>{{ m.year }}</td>
-                            <td>{{ m.operational_state }}</td>
+                            <td>{% if m.status != "active" %}{{ m.status }} · {% endif %}{{ m.operational_state }}</td>
                             {% if has_permission("jobs.view") %}
                             <td>
                                 {{ m.job_name }}

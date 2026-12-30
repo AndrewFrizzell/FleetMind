@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-    <title>Document</title>
+    <title>Job Detail</title>
 </head>
 
 <body>
@@ -13,6 +13,7 @@
             <div>
                 <h1>{{ job.name }}</h1>
                 {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
                 <p class="muted">{{ job.location or "No location listed" }}</p>
             </div>
         </div>
@@ -23,12 +24,42 @@
             <p><strong>Status:</strong> {{ "Active" if job.active == 1 else "Inactive" }}</p>
         </div>
 
-        {% if has_permission("machines.view") and has_permission("jobs.assign_machines") %}
+        {% if has_permission("jobs.edit") %}
+        <div class="card">
+            <details>
+                <summary>Edit Job</summary>
+                <form method="POST" action="{{ url_for('job.edit_job_route', job_id=job.job_id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
+                    <label for="job_name">Job Name</label>
+                    <input id="job_name" name="name" value="{{ job.name }}" required>
+                    <label for="location">Location</label>
+                    <input id="location" name="location" value="{{ job.location or '' }}">
+                    <label for="foreman_id">Foreman</label>
+                    <select id="foreman_id" name="foreman_id">
+                        <option value="">Keep current assignment</option>
+                        {% for employee in leads %}
+                            <option value="{{ employee.user_id }}">{{ employee.name }} (#{{ employee.user_id }})</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="primary">Save Job</button>
+                </form>
+            </details>
+            <form method="POST" action="{{ url_for('job.job_active', job_id=job.job_id) }}">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
+                <button name="active" value="{{ 0 if job.active else 1 }}" class="{{ 'danger' if job.active else 'primary' }}">
+                    {{ "Deactivate Job" if job.active else "Activate Job" }}
+                </button>
+            </form>
+        </div>
+        {% endif %}
+
+        {% if job.active and has_permission("machines.view") and has_permission("jobs.assign_machines") %}
         <div class="card">
             <h2>Assign Machine</h2>
 
             <form method="POST"
                 action="{{ url_for('job.assign_machine_to_job_route', job_id=job.job_id) }}">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
 
                     <table>
                         <tr>
@@ -97,7 +128,7 @@
                             <td>{{ machine.operational_state }}</td>
                             <td>{{ machine.current_meter_reading }}</td>
                             <td>
-                                {% if can_inspect(machine.open_operator_id) %}
+                                {% if (machine.open_operator_id or (machine.active and machine.status == "active")) and can_inspect(machine.open_operator_id) %}
                                 <a href="{{ url_for('inspection.new_inspection', machine_id=machine.machine_id) }}">
                                     Inspect
                                 </a>
@@ -107,6 +138,7 @@
                                 {% if has_permission("jobs.assign_machines") %}
                                 <form method="POST"
                                     action="{{ url_for('job.remove_machine_from_job_route', job_id=job.job_id) }}">
+                                    <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
                                     <input type="hidden" name="machine_id" value="{{ machine.machine_id }}">
                                     <button type="submit">
                                         Remove
@@ -199,7 +231,7 @@
                                 {{ inspection.status }}
                             </td>
                             <td>
-                                {{ "Yes" if inspection.passed == 1 else "No" }}
+                                {{ "Abandoned" if inspection.status == "abandoned" else ("Yes" if inspection.passed == 1 else "No") }}
                             </td>
                             <td>
                                 {{ inspection.inspection_date }}
@@ -221,6 +253,7 @@
             <h2>Add Job Comment</h2>
 
             <form method="POST" action="{{ url_for('job.add_job_comment_route', job_id=job.job_id)}}">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
                 <textarea 
                     name="comment"
                     rows="4"

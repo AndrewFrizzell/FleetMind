@@ -13,6 +13,7 @@
             <div>
                 <h1>Work order #{{ work_order.work_order_id }}</h1>
                 {% include "partials/navbar.html" %}
+                {% include "partials/flag.html" %}
             </div>
         </div>
 
@@ -31,7 +32,7 @@
             <p>{{ work_order.notes }}</p>
         </div>
 
-        {% if has_permission("work_orders.assign") %}
+        {% if can_assign %}
             <div class="card">
                 <h2>Assign Mechanic</h2>
 
@@ -56,24 +57,19 @@
             </div>
         {% endif %}
 
-        {% if (has_permission("work_orders.change_status") or has_permission("work_orders.close")) %}
+        {% if status_options %}
         <div class="card">
             <h2>Work Order Status</h2>
 
             <form method="POST"
                 action="{{ url_for('work_order.update_work_order_status_route', work_order_id=work_order.work_order_id) }}">
-                <select name="status">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
+                <select name="status" required>
 
-                    {% if has_permission("work_orders.change_status") %}
-                        {% for status in ["open", "assigned", "in_progress", "waiting_on_parts", "repair_complete"] %}
-                            <option value="{{ status }}" {% if work_order.status == status %}selected{% endif %}>
-                                {{ status|replace("_", " ")|title }}
-                            </option>
-                        {% endfor %}
-                    {% endif %}
-                    {% if has_permission("work_orders.close") %}
-                        <option value="closed" {% if work_order.status == "closed" %}selected{% endif %}>Closed</option>
-                    {% endif %}
+                    <option value="" disabled selected>Choose next status</option>
+                    {% for status in status_options %}
+                        <option value="{{ status }}">{{ status|replace("_", " ")|title }}</option>
+                    {% endfor %}
                 </select>
 
                 <button type="submit">
@@ -125,15 +121,15 @@
                 <h2>Maintenance Schedule</h2>
 
                 {% if work_order.maintenance_id %}
-                    <p><strong>Maintenance:</strong> {{ work_order.maintenance_name }}</p>
+                    <p><strong>Current schedule:</strong> {{ work_order.maintenance_name }}</p>
                     <p><strong>Description:</strong> {{ work_order.maintenance_description or "N/A" }}</p>
                     <p><strong>Interval:</strong> {{ work_order.maintenance_interval_value }} {{ work_order.maintenance_interval_type }}</p>
 
                     {% if work_order.maintenance_interval_type in ["hours", "miles"] %}
-                        <p><strong>Last Service:</strong> {{ work_order.maintenance_last_completed_meter or "M/A" }}</p>
-                        <p><strong>Next Due:</strong> {{ work_order.maintenance_next_due_meter or "N/A" }}</p>
+                        <p><strong>Last Service:</strong> {{ work_order.maintenance_last_completed_meter if work_order.maintenance_last_completed_meter is not none else "N/A" }}</p>
+                        <p><strong>Next Due:</strong> {{ work_order.maintenance_next_due_meter if work_order.maintenance_next_due_meter is not none else "N/A" }}</p>
                     {% else %}
-                        <p><strong>Last Service:</strong> {{ work_order.maintenance_last_service_date or "N/A" }}</p>
+                        <p><strong>Last Service:</strong> {{ work_order.maintenance_last_completed_date or "N/A" }}</p>
                         <p><strong>Next Due:</strong> {{ work_order.maintenance_next_due_date or "N/A" }}</p>
                     {% endif %}
                 {% else %}
@@ -151,10 +147,16 @@
                     <div style="margin-bottom: 16px;">
                         {% if item.timeline_type == "event" %}
                             <p>
-                                <strong>[SYSTEM] {{ item.event_type }}</strong>
+                                <strong>[{{ item.user_name or "System" }}] {{ item.event_type }}</strong>
                                 <span class="muted">- {{ item.created_at }}</span>
                             </p>
-                            <p>{{ item.description }}</p>
+                            {% if item.event_type == "maintenance_complete" and not has_permission("maintenance.view") %}
+                                <p>Maintenance completed.</p>
+                            {% elif item.event_type in ("part_added", "part_status_updated", "part_request_updated", "catalog_part_linked") and not has_permission("parts.view") %}
+                                <p>Part request updated.</p>
+                            {% else %}
+                                <p>{{ item.description }}</p>
+                            {% endif %}
                         {% else %}
                             <p>
                                 <strong>{{ item.user_name }}</strong>
@@ -209,19 +211,14 @@
                             <td>{{ part.description }}</td>
                             <td>{{ part.quantity }}</td>
                             <td>
-                                {% if has_permission("parts.change_status") %}
+                                {% if active and part.status in next_part_status and has_permission("parts.change_status") %}
                                 <form method="POST" 
                                     action="{{ url_for('part.update_work_order_part_status_route', work_order_id=work_order.work_order_id, part_id=part.work_order_part_id) }}">
+                                    <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
 
-                                    <select name="status">
-                                        <option value="needed" {{ "selected" if part.status == "needed" else "" }}>Needed</option>
-                                        <option value="ordered" {{ "selected" if part.status == "ordered" else "" }}>Ordered</option>
-                                        <option value="received" {{ "selected" if part.status == "received" else "" }}>Received</option>
-                                        <option value="installed" {{ "selected" if part.status == "installed" else "" }}>Installed</option>
-                                    </select>
-
-                                    <button type="submit">
-                                        update
+                                    {{ part.status|title }}
+                                    <button type="submit" name="status" value="{{ next_part_status[part.status] }}">
+                                        Mark {{ next_part_status[part.status]|title }}
                                     </button>
                                 </form>
                                 {% else %}
@@ -239,11 +236,12 @@
         </div>
         {% endif %}
 
-        {% if has_permission("parts.view") and has_permission("parts.add") and has_permission("work_orders.change_status") %}
+        {% if has_permission("parts.view") and has_permission("parts.add") and can_request_parts %}
         <div class="card">
             <h2>Add Part</h2>
 
             <form method="POST" action="{{ url_for('part.add_work_order_part_route', work_order_id=work_order.work_order_id) }}">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
                 <label><strong>Part Number</strong></label>
                 <br>
                 <input type="text" name="part_number" placeholder="Optional">
@@ -258,7 +256,7 @@
 
                 <label><strong>Quantity</strong></label>
                 <br>
-                <input type="number" name="quantity" step="0.01" value="1" required>
+                <input type="number" name="quantity" min="0.01" step="0.01" value="1" required>
 
                 <br><br>
 
@@ -266,11 +264,6 @@
                 <br>
                 <select name="status" required>
                     <option value="needed">Needed</option>
-                    {% if has_permission("parts.change_status") %}
-                    <option value="ordered">Ordered</option>
-                    <option value="received">Received</option>
-                    <option value="installed">Installed</option>
-                    {% endif %}
                 </select>
 
                 <br><br>

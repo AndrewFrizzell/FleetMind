@@ -8,14 +8,14 @@ from pathlib import Path
 from logic_mods.permissions import PERMISSIONS
 
 
-def install_definitions(conn):
+def install_definitions(conn, *, only=None):
     """Use the caller’s transaction so approved grants can be verified before commit."""
     cur = conn.cursor()
     cur.executemany("""
         INSERT INTO Permission (permission_key, name, description, active)
         SELECT ?, ?, ?, 1
         WHERE NOT EXISTS (SELECT 1 FROM Permission WHERE permission_key = ?)
-    """, [(key, name, description, key) for key, name, description in PERMISSIONS])
+    """, [(key, name, description, key) for key, name, description in PERMISSIONS if only is None or key == only])
     return cur.rowcount
 
 

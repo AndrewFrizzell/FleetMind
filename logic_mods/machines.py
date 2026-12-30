@@ -1,8 +1,93 @@
+import re
+from decimal import Decimal
+
+from logic_mods.jobs import move_machines
 from logic_mods.company import (
     company_write,
     require_job,
-    require_machine
+    require_machine,
+    require_permissions
 )
+
+def _meter_value(value):
+    text = str(value).strip()
+    if len(text) > 64 or not re.fullmatch(r"(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)", text):
+        raise ValueError("Enter a non-negative meter reading.")
+    reading = float(text)
+    if Decimal(text) != Decimal(str(reading)):
+        raise ValueError("Meter reading exceeds supported precision.")
+    return reading
+
+
+def _machine_details(conn, company_id, unit_number, department, serial_number, vin_number,
+                     machine_type, make, model, year, current=None):
+    unit = (unit_number or "").strip().upper()
+    serial = (serial_number or "").strip().upper() or None
+    vin = (vin_number or "").strip().upper() or None
+    department = (department or "").strip()
+    machine_type = (machine_type or "").strip().upper()
+    if not unit or not department or not machine_type:
+        raise ValueError("Unit number, department and machine type are required.")
+    for value in (unit, serial, vin):
+        if value and (not value.isprintable() or not any(char.isalnum() for char in value)):
+            raise ValueError("Machine identifiers must contain letters or numbers.")
+    # Existing equipment can have a legacy manufacturer identifier in the VIN field.
+    if vin and current and vin == (current["vin_number"] or "").strip().upper():
+        vin = current["vin_number"]
+    elif vin and not re.fullmatch("[A-HJ-NPR-Z0-9]{17}", vin):
+        raise ValueError("Enter a 17-character VIN without I, O or Q, or leave it blank.")
+    if year not in (None, ""):
+        if not re.fullmatch("[0-9]{4}", str(year)) or not 1900 <= int(year) <= 2100:
+            raise ValueError("Year must be between 1900 and 2100.")
+        year = int(year)
+    else:
+        year = None
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT unit_number, serial_number, vin_number FROM Machine
+        WHERE company_id = ? AND machine_id IS NOT ?
+          AND (upper(trim(unit_number)) = upper(?) OR upper(trim(serial_number)) = upper(?)
+               OR upper(trim(vin_number)) = upper(trim(?)))
+    """, (company_id, current["machine_id"] if current else None, unit, serial, vin))
+    if cur.fetchone():
+        raise ValueError("Unit number, serial number or VIN already exists in this company.")
+    return unit, department, serial, vin, machine_type, (make or "").strip().upper(), (model or "").strip().upper(), year
+
+
+@company_write
+def edit_machine(conn, machine_id, user_id, fields, *, company_id):
+    require_permissions(conn, user_id, "machines.view", "machines.edit", company_id=company_id)
+    machine = get_machine_by_id(conn, machine_id, company_id=company_id)
+    if machine is None:
+        raise LookupError
+    if any(key in fields for key in ("current_meter_reading", "meter_type", "operational_state",
+                                     "status", "active", "current_job_id")):
+        raise ValueError("Meter, status and job changes are separate from profile editing.")
+    details = _machine_details(
+        conn, company_id, *(fields.get(key, machine[key]) for key in
+                            ("unit_number", "department", "serial_number", "vin_number",
+                             "type", "make", "model", "year")), current=machine
+    )
+    conn.execute("""
+        UPDATE Machine SET unit_number=?, department=?, serial_number=?, vin_number=?,
+            type=?, make=?, model=?, year=?
+        WHERE company_id=? AND machine_id=?
+    """, (*details, company_id, machine_id))
+
+
+@company_write
+def set_machine_active(conn, machine_id, user_id, active, *, company_id):
+    require_permissions(conn, user_id, "machines.view", "machines.edit", company_id=company_id)
+    machine = get_machine_by_id(conn, machine_id, company_id=company_id)
+    if not machine:
+        raise LookupError
+    if not active and machine["open_operator_id"] is not None:
+        raise ValueError("Close or resolve the open inspection before deactivating this machine.")
+    conn.execute("""
+        UPDATE Machine SET status=?, active=? WHERE company_id=? AND machine_id=?
+    """, ("active" if active else "inactive", int(active), company_id, machine_id))
+    refresh_machine_operational_state(conn, machine_id, company_id=company_id)
+
 
 #add machine
 @company_write
@@ -20,19 +105,18 @@ def create_machine(conn,
                     status="active", 
                     current_job_id=None,
                     photo_url=None,
-                    *, company_id
+                    *, company_id, user_id
                     ):
+    require_permissions(conn, user_id, "machines.view", "machines.create", company_id=company_id)
     if current_job_id is not None:
         require_job(conn, company_id, current_job_id)
     cur = conn.cursor()
 
-    unit_number = (unit_number or "").strip().upper()
-    serial_number = (serial_number or "").strip().upper() or None
-    vin_number = (vin_number or "").strip() or None
-    machine_type = (machine_type or "").strip().upper()
-    make = (make or "").strip().upper()
-    model = (model or "").strip().upper()
-
+    current_meter_reading = _meter_value(current_meter_reading)
+    if meter_type not in ("hours", "miles") or status not in ("active", "inactive", "out_of_service"):
+        raise ValueError("Invalid meter type or machine status.")
+    details = _machine_details(conn, company_id, unit_number, department, serial_number, vin_number,
+                               machine_type, make, model, year)
 
     cur.execute("""
         INSERT INTO Machine (
@@ -48,41 +132,37 @@ def create_machine(conn,
             meter_type,
             current_meter_reading,
             status,
-            photo_url,
-            current_job_id
+            active,
+            photo_url
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         company_id,
-        unit_number,
-        department,
-        serial_number,
-        vin_number,
-        machine_type,
-        make,
-        model,
-        year,
+        *details,
         meter_type,
         current_meter_reading,
         status,
-        photo_url,
-        current_job_id
+        int(status != "inactive"),
+        photo_url
     ))
 
-    return cur.lastrowid
+    machine_id = cur.lastrowid
+    if current_job_id is not None:
+        move_machines(conn, [machine_id], current_job_id, user_id, company_id=company_id)
+    return machine_id
 
 
+@company_write
 def update_machine_meter(conn, machine_id, new_meter_reading, *, company_id):
+    reading = _meter_value(new_meter_reading)
     cur = conn.cursor()
-
     cur.execute("""
-        UPDATE Machine
-        SET current_meter_reading = ?
-        WHERE company_id = ?
-            AND machine_id = ?
-    """, (new_meter_reading, company_id, machine_id))
-
-    conn.commit()
+        UPDATE Machine SET current_meter_reading = ?
+        WHERE company_id = ? AND machine_id = ? AND current_meter_reading <= ?
+    """, (reading, company_id, machine_id, reading))
+    if not cur.rowcount and get_machine_current_meter(conn, machine_id, company_id=company_id):
+        raise ValueError("Meter reading cannot be lower than the machine's current meter reading.")
+    return reading
 
 
 def get_machine_current_meter(conn, machine_id, *, company_id):
@@ -147,7 +227,7 @@ def get_all_machines(conn, include_inactive=True, *, company_id):
             FROM Machine m
             LEFT JOIN Job j ON m.current_job_id = j.job_id AND j.company_id = m.company_id
             WHERE m.company_id = ?
-                AND m.status = 'active'
+                AND m.status = 'active' AND m.active = 1
             ORDER BY m.serial_number ASC
         """, (company_id,))
 
@@ -159,6 +239,9 @@ def get_machine_by_id(conn, machine_id, *, company_id):
         SELECT
             m.machine_id,
             m.vin_number,
+            m.department,
+            m.meter_type,
+            m.active,
             m.unit_number,
             m.serial_number,
             m.type,
@@ -210,6 +293,7 @@ def get_recent_inspections_for_machine(conn, machine_id, *, company_id):
         SELECT 
             i.inspection_id,
             i.inspection_date,
+            i.status,
             i.passed,
             i.notes,
             u.name AS operator_name
@@ -230,6 +314,7 @@ def get_open_faults_for_machine(conn, machine_id, *, company_id):
             fault_id,
             item_name,
             first_reported_at,
+            last_reported_at,
             work_order_id
         FROM MachineFault
         WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
@@ -239,19 +324,6 @@ def get_open_faults_for_machine(conn, machine_id, *, company_id):
     """, (company_id, machine_id))
 
     return cur.fetchall()
-
-def remove_machine_from_job(conn, machine_id, *, company_id):
-    cur = conn.cursor()
-
-    cur.execute("""
-        UPDATE Machine
-        SET current_job_id = NULL
-        WHERE company_id = ?
-            AND machine_id = ?
-    """, (company_id, machine_id))
-
-    conn.commit()
-
 
 def get_machine_unit_number(conn, machine_id, *, company_id):
     cur = conn.cursor()
@@ -270,18 +342,7 @@ def get_machine_unit_number(conn, machine_id, *, company_id):
     
     return row["unit_number"]
 
-def update_machine_operational_state(conn, machine_id, operational_state, *, company_id):
-    cur = conn.cursor()
-
-    cur.execute("""
-        UPDATE Machine
-        SET operational_state = ?
-        WHERE company_id = ?
-            AND machine_id = ?
-    """, (operational_state, company_id, machine_id))
-
-    conn.commit()
-
+@company_write
 def refresh_machine_operational_state(conn, machine_id, *, company_id):
     cur = conn.cursor()
 
@@ -309,7 +370,7 @@ def refresh_machine_operational_state(conn, machine_id, *, company_id):
             AND machine_id = ?
     """, (new_state, company_id, machine_id))
 
-    conn.commit()
+    return new_state
 
 def get_master_checklist_items(conn, *, company_id):
     cur = conn.cursor()
@@ -323,6 +384,7 @@ def get_master_checklist_items(conn, *, company_id):
     return cur.fetchall()
 
 
+@company_write
 def create_master_checklist_item(conn, name, description=None, *, company_id):
     cur = conn.cursor()
     cur.execute("""
@@ -330,7 +392,6 @@ def create_master_checklist_item(conn, name, description=None, *, company_id):
         VALUES (?, ?, ?)
     """, (company_id, name, description))
 
-    conn.commit()
 
     cur.execute("""
         SELECT item_id
@@ -392,6 +453,7 @@ def add_item_to_machine_checklist(conn, machine_id, master_item_id, *, company_i
             AND master_item_id = ?
     """, (company_id, machine_id, master_item_id))
 
+@company_write
 def remove_item_from_machine_checklist(conn, machine_checklist_item_id, *, company_id):
     cur = conn.cursor()
     cur.execute("""
@@ -400,7 +462,6 @@ def remove_item_from_machine_checklist(conn, machine_checklist_item_id, *, compa
         WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
             AND machine_checklist_item_id = ?
     """, (company_id, machine_checklist_item_id))
-    conn.commit()
 
 def get_active_checklist_items(conn, *, company_id):
     cur = conn.cursor()
@@ -412,3 +473,12 @@ def get_active_checklist_items(conn, *, company_id):
         ORDER BY item_id ASC
     """, (company_id,))
     return cur.fetchall()
+
+
+@company_write
+def add_checklist_items(conn, machine_id, item_ids, name, description, *, company_id):
+    for item_id in item_ids:
+        add_item_to_machine_checklist(conn, machine_id, item_id, company_id=company_id)
+    if name:
+        item = create_master_checklist_item(conn, name, description, company_id=company_id)
+        add_item_to_machine_checklist(conn, machine_id, item["item_id"], company_id=company_id)

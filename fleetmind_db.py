@@ -256,10 +256,7 @@ def create_tables(conn):
         closed_at TEXT,
                    
         FOREIGN KEY (machine_id) REFERENCES Machine(machine_id),
-        FOREIGN KEY (work_order_id) REFERENCES WorkOrder(work_order_id),
-                   
-        UNIQUE(machine_id, item_name, status)
-        
+        FOREIGN KEY (work_order_id) REFERENCES WorkOrder(work_order_id)
     );
     """)
 
@@ -336,6 +333,7 @@ def create_tables(conn):
         part_id INTERGER NOT NULL,
         machine_id INTEGER NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
 
         FOREIGN KEY (part_id) REFERENCES Part(part_id),
         FOREIGN KEY (machine_id) REFERENCES Machine(machine_id),
@@ -492,20 +490,85 @@ def create_management_tables(conn):
         CREATE TABLE IF NOT EXISTS PermissionChange (
             change_id INTEGER PRIMARY KEY AUTOINCREMENT,
             company_id INTEGER NOT NULL,
-            actor_user_id INTEGER NOT NULL,
+            actor_user_id INTEGER,
             target_user_id INTEGER NOT NULL,
             permission_key TEXT NOT NULL,
             action TEXT NOT NULL CHECK (action IN ('grant', 'revoke')),
             changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            migration_source TEXT,
             FOREIGN KEY (company_id, actor_user_id) REFERENCES CompanyUser(company_id, user_id),
             FOREIGN KEY (company_id, target_user_id) REFERENCES CompanyUser(company_id, user_id),
-            CHECK (actor_user_id != target_user_id)
+            CHECK (
+                (actor_user_id IS NOT NULL AND actor_user_id != target_user_id AND migration_source IS NULL)
+                OR (actor_user_id IS NULL AND migration_source IS 'migrate_abandoned_inspections.py'
+                    AND company_id = 1 AND target_user_id = 6
+                    AND permission_key = 'inspections.resolve_abandoned' AND action = 'grant')
+                OR (actor_user_id IS NULL AND migration_source IS 'migrate_jobs_edit.py'
+                    AND company_id = 1 AND target_user_id = 6
+                    AND permission_key = 'jobs.edit' AND action = 'grant')
+                OR (actor_user_id IS NULL AND migration_source IS 'migrate_maintenance.py'
+                    AND company_id = 1 AND target_user_id = 6
+                    AND permission_key = 'maintenance.edit' AND action = 'grant')
+            )
         )
     """)
 
 
+def create_inspection_indexes(conn):
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS one_open_inspection
+        ON Inspections(machine_id) WHERE status = 'open'
+    """)
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS one_open_fault
+        ON MachineFault(machine_id, item_name) WHERE status = 'open'
+    """)
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS one_fault_per_repair
+        ON MachineFault(work_order_id) WHERE work_order_id IS NOT NULL
+    """)
+
+
+def create_inspection_resolution(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS InspectionResolution (
+            inspection_id INTEGER PRIMARY KEY REFERENCES Inspections(inspection_id),
+            company_id INTEGER NOT NULL,
+            resolved_by INTEGER NOT NULL,
+            resolved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 1000),
+            FOREIGN KEY (company_id, resolved_by) REFERENCES CompanyUser(company_id, user_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS validate_inspection_resolution
+        BEFORE INSERT ON InspectionResolution
+        WHEN NOT EXISTS (
+            SELECT 1 FROM Inspections i JOIN Machine m ON m.machine_id = i.machine_id
+            WHERE i.inspection_id = NEW.inspection_id AND i.status = 'open'
+              AND m.company_id = NEW.company_id AND i.operator_id != NEW.resolved_by
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'Invalid inspection resolution');
+        END
+    """)
+
+
+def create_maintenance_index(conn):
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS one_active_maintenance_order
+        ON WorkOrder(maintenance_id)
+        WHERE maintenance_id IS NOT NULL AND status NOT IN ('repair_complete', 'closed')
+    """)
+
+
 def create_company_constraints(conn):
+    create_maintenance_index(conn)
     create_management_tables(conn)
+    create_inspection_resolution(conn)
+    # Existing fault tables with the original UNIQUE constraint need the explicit migration.
+    if not any(row[3] == "u" for row in conn.execute("PRAGMA index_list(MachineFault)")):
+        create_inspection_indexes(conn)
     for table in OWNED_TABLES:
         conn.execute(f"""
             CREATE INDEX IF NOT EXISTS idx_{table}_company_id ON {table}(company_id)

@@ -83,6 +83,7 @@
             </div>
 
             <form method="POST">
+                <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
 
                 <div class="form-group">
                     <label for="part_number">
@@ -128,7 +129,7 @@
                         type="number"
                         id="quantity"
                         name="quantity"
-                        min="0"
+                        min="0.01"
                         step="0.01"
                         value="{{ part.quantity }}"
                         required
@@ -149,33 +150,10 @@
                         name="status"
                         required
                     >
-                        <option
-                            value="needed"
-                            {% if part.status == "needed" %}selected{% endif %}
-                        >
-                            Needed
-                        </option>
-
-                        <option
-                            value="ordered"
-                            {% if part.status == "ordered" %}selected{% endif %}
-                        >
-                            Ordered
-                        </option>
-
-                        <option
-                            value="received"
-                            {% if part.status == "received" %}selected{% endif %}
-                        >
-                            Received
-                        </option>
-
-                        <option
-                            value="installed"
-                            {% if part.status == "installed" %}selected{% endif %}
-                        >
-                            Installed
-                        </option>
+                        <option value="{{ part.status }}">{{ part.status|title }}</option>
+                        {% if next_status %}
+                        <option value="{{ next_status }}">{{ next_status|title }}</option>
+                        {% endif %}
                     </select>
                 </div>
                 {% else %}
@@ -276,6 +254,7 @@
                             work_order_part_id=part.work_order_part_id
                         ) }}"
                     >
+                        <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
 
                         <div class="catalog-part-options">
 
@@ -361,6 +340,7 @@
                             work_order_part_id=part.work_order_part_id
                         ) }}"
                     >
+                        <input type="hidden" name="csrf_token" value="{{ g.management_token }}">
 
                         <div class="catalog-part-options">
 

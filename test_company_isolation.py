@@ -20,7 +20,17 @@ class CompanyIsolationTests(unittest.TestCase):
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         create_tables(self.conn)
-        self.conn.execute("INSERT INTO Permission (permission_key, name) VALUES ('work_orders.view', 'View'), ('work_orders.receive', 'Receive'), ('users.manage', 'Users'), ('company.settings', 'Settings'), ('roles.manage', 'Roles')")
+        self.conn.execute("""
+            INSERT INTO Permission (permission_key, name) VALUES
+                ('work_orders.view', 'View'), ('work_orders.receive', 'Receive'),
+                ('users.manage', 'Users'), ('company.settings', 'Settings'), ('roles.manage', 'Roles'),
+                ('work_orders.assign', 'Assign'), ('work_orders.change_status', 'Status'),
+                ('work_orders.close', 'Close'), ('work_orders.comment', 'Comment'),
+                ('jobs.view','Jobs'), ('jobs.create','Create'), ('jobs.assign_machines','Assign machines'),
+                ('parts.view','View parts'), ('parts.add','Add parts'), ('parts.catalog_create','Catalog'),
+                ('maintenance.create','Schedule'), ('maintenance.view','Maintenance'), ('work_orders.create','New order'),
+                ('machines.view','Machines'), ('machines.create','Create machine')
+        """)
         for number in (1, 2):
             self.populate(number)
 
@@ -48,7 +58,7 @@ class CompanyIsolationTests(unittest.TestCase):
         users.check_in(conn, number, **scope)
         job = jobs.create_job(conn, name, 'Shop', number, **scope)
         jobs.add_job_event(conn, job, 'created', name, number, **scope)
-        machine = machines.create_machine(conn, 'A', name, '', '', 'Truck', current_job_id=job, **scope)
+        machine = machines.create_machine(conn, 'A', name, '', '', 'Truck', current_job_id=job, user_id=number, **scope)
         item = machines.create_master_checklist_item(conn, 'Brakes', **scope)
         machines.add_item_to_machine_checklist(conn, machine, item['item_id'], **scope)
         inspection = inspections.create_open_inspection(conn, machine, number, job_id=job, **scope)
@@ -56,8 +66,8 @@ class CompanyIsolationTests(unittest.TestCase):
                                           {'Brakes': {'passed': False}}, **scope)
         order = work_orders.get_open_work_orders(conn, **scope)[0]['work_order_id']
         work_orders.add_work_order_comment(conn, order, number, name, **scope)
-        maintenance.create_machine_schedule(conn, machine, name, '', 'hours', 10, **scope)
-        part = part_catalog.create_part(conn, 'ABC', name, **scope)
+        maintenance.create_machine_schedule(conn, machine, name, '', 'hours', 10, user_id=number, **scope)
+        part = part_catalog.create_part(conn, 'ABC', name, user_id=number, **scope)
         parts.add_part_machine_campatibility(conn, part, machine, **scope)
         parts.add_work_order_part(conn, order, 'ABC', name, 1, 'needed', '', part, **scope)
         conn.commit()
@@ -139,18 +149,20 @@ class CompanyIsolationTests(unittest.TestCase):
         before = self.snapshot()
         for own, other in ((1, 2), (2, 1)):
             scope = {"company_id": own * 11}
+            for machine, job, remove in ((own, other, False), (other, own, False), (other, own, True)):
+                with self.assertRaises(LookupError):
+                    jobs.move_machines(self.conn, [machine], job, own, remove=remove, **scope)
+                self.assertEqual(self.snapshot(), before)
             for action in ("approve", "reject", "permissions"):
                 with self.assertRaises(LookupError):
                     company.manage_company_user(self.conn, other, own, action, **scope)
                 self.assertEqual(self.snapshot(), before)
             for func, args in (
                 (machines.update_machine_meter, (other, 500)),
-                (machines.remove_machine_from_job, (other,)),
-                (machines.update_machine_operational_state, (other, 'down')),
+
                 (machines.refresh_machine_operational_state, (other,)),
                 (machines.remove_item_from_machine_checklist, (other,)),
                 (inspections.close_inspection, (other,)),
-                (work_orders.update_work_order_status, (other, 'closed')),
                 (work_orders.close_machine_fault_for_work_order, (other,)),
                 (work_orders.update_machine_fault_last_reported, (other,)),
                 (parts.update_work_order_part_details, (other, 'X', 'Changed', 5, 'installed', '')),
@@ -164,7 +176,7 @@ class CompanyIsolationTests(unittest.TestCase):
             for func, args in (
 
                 (jobs.create_job, ('X', 'Y', other)),
-                (jobs.assign_machine_to_job, (own, other)), (jobs.assign_machine_to_job, (other, own)),
+
                 (jobs.add_job_event, (other, 'test', 'test', own)),
                 (jobs.add_job_event, (own, 'test', 'test', other)),
                 (machines.add_item_to_machine_checklist, (own, other)),
@@ -177,9 +189,10 @@ class CompanyIsolationTests(unittest.TestCase):
                 (maintenance.create_machine_schedule, (other, 'X', '', 'hours', 1)),
                 (maintenance.create_maintenance_work_order, (other, own)),
                 (maintenance.create_maintenance_work_order, (own, other)),
-                (maintenance.complete_maintenance_schedule, (other,)),
-                (work_orders.assign_work_order_mechanic, (own, other)),
-                (work_orders.assign_work_order_mechanic, (other, own)),
+                (work_orders.record_status_change, (other, 'closed', own)),
+                (maintenance.complete_maintenance_schedule, (other, other)),
+                (work_orders.assign_work_order_mechanic, (own, other, own)),
+                (work_orders.assign_work_order_mechanic, (other, own, own)),
                 (work_orders.add_work_order_comment, (other, own, 'test')),
                 (work_orders.add_work_order_event, (other, 'test', 'test')),
                 (work_orders.add_work_order_event, (own, 'test', 'test', other)),
@@ -194,7 +207,8 @@ class CompanyIsolationTests(unittest.TestCase):
             ):
                 with self.subTest(function=func.__name__, own=own):
                     with self.assertRaises(ValueError):
-                        func(self.conn, *args, **scope)
+                        actor = {"user_id": own} if func is maintenance.create_machine_schedule else {}
+                        func(self.conn, *args, **actor, **scope)
                     self.assertEqual(self.snapshot(), before)
 
     def test_history_and_membership(self):
@@ -233,15 +247,16 @@ class CompanyIsolationTests(unittest.TestCase):
 
     def test_local_workflows(self):
         conn = self.conn
-        jobs.assign_machine_to_job(conn, 1, 1, company_id=11)
-        work_orders.assign_work_order_mechanic(conn, 1, 1, company_id=11)
+        jobs.move_machines(conn, [1], 1, 1, company_id=11)
+        work_orders.assign_work_order_mechanic(conn, 1, 1, 1, company_id=11)
         self.assertTrue(work_orders.get_work_orders_for_mechanic(conn, 1, company_id=11))
         self.assertFalse(work_orders.get_work_orders_for_mechanic(conn, 1, company_id=22))
-        work_orders.update_work_order_status(conn, 1, 'closed', company_id=11)
+        work_orders.record_status_change(conn, 1, 'repair_complete', 1, company_id=11)
+        work_orders.record_status_change(conn, 1, 'closed', 1, company_id=11)
         work_orders.close_machine_fault_for_work_order(conn, 1, company_id=11)
         order = maintenance.create_maintenance_work_order(conn, 1, 1, company_id=11)
         self.assertIsNone(work_orders.get_work_order_by_id(conn, order, company_id=22))
-        maintenance.complete_maintenance_schedule(conn, 1, company_id=11)
+        work_orders.record_status_change(conn, order, 'repair_complete', 1, company_id=11)
         self.assertTrue(users.check_out(conn, 1, company_id=11))
         self.assertTrue(users.check_in(conn, 1, company_id=11))
         self.assertFalse(conn.execute('PRAGMA foreign_key_check').fetchall())
@@ -269,11 +284,11 @@ class CompanyIsolationTests(unittest.TestCase):
     def test_related_records_and_optional_links(self):
         conn = self.conn
         with self.assertRaises(ValueError):
-            machines.create_machine(conn, 'B', 'Fleet', '', '', 'Truck', current_job_id=2, company_id=11)
-        machine = machines.create_machine(conn, 'B', 'Fleet', '', '', 'Truck', company_id=11)
+            machines.create_machine(conn, 'B', 'Fleet', '', '', 'Truck', current_job_id=2, company_id=11, user_id=1)
+        machine = machines.create_machine(conn, 'B', 'Fleet', '', '', 'Truck', company_id=11, user_id=1)
         with self.assertRaises(ValueError):
             inspections.save_inspection_items(conn, 1, machine, 1, {}, company_id=11)
-        part = part_catalog.create_part(conn, 'DEF', 'Unlinked', company_id=11)
+        part = part_catalog.create_part(conn, 'DEF', 'Unlinked', company_id=11, user_id=1)
         self.assertEqual(len(part_catalog.get_all_parts(conn, company_id=11)), 2)
         self.assertEqual(len(part_catalog.get_all_parts(conn, company_id=22)), 1)
         with self.assertRaises(ValueError):
@@ -281,6 +296,9 @@ class CompanyIsolationTests(unittest.TestCase):
         self.assertFalse(parts.get_compatible_machines_for_part(conn, part, company_id=11))
         parts.add_part_machine_compatibilities(conn, part, [machine], company_id=11)
         conn.commit()
+        with self.assertRaises(ValueError):
+            parts.link_catalog_part_to_request(conn, 1, part, company_id=11)
+        parts.add_part_machine_campatibility(conn, part, 1, company_id=11)
         parts.link_catalog_part_to_request(conn, 1, part, company_id=11)
         self.assertEqual(parts.get_work_order_part_by_id(conn, 1, company_id=11)['part_id'], part)
         self.assertFalse(parts.get_part_request_history(conn, part, company_id=22))
@@ -311,6 +329,10 @@ class SeedIsolationTests(unittest.TestCase):
         self.run_seed()
         self.run_seed()
         self.assertEqual(self.conn.execute("SELECT count(*) FROM CompanyUser").fetchone()[0], 4)
+        self.assertFalse(self.conn.execute("""
+            SELECT 1 FROM CompanyUserPermission JOIN Permission USING(permission_id)
+            WHERE permission_key IN ('inspections.resolve_abandoned', 'jobs.edit', 'maintenance.edit')
+        """).fetchone())
         self.assertFalse(company.get_company_users(self.conn, 7))
         self.assertEqual(len(company.get_company_users(self.conn, 8)), 4)
         seed.assign_permission(self.conn.cursor(), 2, 'users.manage', company_id=7)

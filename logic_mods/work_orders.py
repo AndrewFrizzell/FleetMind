@@ -1,6 +1,14 @@
+from logic_mods.parts import (
+    add_work_order_part, get_work_order_part_by_id, update_work_order_part_details,
+    update_work_order_part_status, link_catalog_part_to_request, get_catalog_part_by_id
+)
+from logic_mods.permissions import can_change_work_order, work_order_status_options
+from logic_mods.maintenance import complete_maintenance_schedule
+from logic_mods.machines import refresh_machine_operational_state
 from logic_mods.users import get_mechanics
 from logic_mods.company import (
     company_write,
+    get_company_user_permissions,
     require_machine,
     require_member,
     require_work_order
@@ -111,7 +119,8 @@ def get_work_order_by_id(conn, work_order_id, *, company_id):
             ms.last_completed_meter AS maintenance_last_completed_meter,
             ms.last_completed_date AS maintenance_last_completed_date,
             ms.next_due_meter AS maintenance_next_due_meter,
-            ms.next_due_date AS maintenance_open_work_order_id
+            ms.next_due_date AS maintenance_next_due_date,
+            ms.open_work_order_id AS maintenance_open_work_order_id
                 
         FROM WorkOrder wo
         JOIN Machine m
@@ -133,7 +142,7 @@ def get_work_order_by_id(conn, work_order_id, *, company_id):
 
 @company_write
 def add_work_order_comment(conn, work_order_id, user_id, comment, *, company_id):
-    require_member(conn, company_id, user_id)
+    _order_grants(conn, company_id, user_id, "work_orders.comment")
     require_work_order(conn, company_id, work_order_id)
     cur = conn.cursor()
 
@@ -261,58 +270,176 @@ def get_work_order_timeline(conn, work_order_id, *, company_id):
             WHERE m.company_id = ?
         )
                 
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, record_id DESC
     """, (work_order_id, company_id, work_order_id, company_id))
 
     return cur.fetchall()
 
-def update_work_order_status(conn, work_order_id, new_status, *, company_id):
-    allowed_statuses = [
-        "open",
-        "assigned",
-        "in_progress",
-        "waiting_on_parts",
-        "repair_complete",
-        "closed"
-    ]
+def _order_grants(conn, company_id, user_id, *required):
+    member = require_member(conn, company_id, user_id)
+    permissions = get_company_user_permissions(conn, member["company_user_id"], company_id=company_id)
+    grants = {row["permission_key"] for row in permissions}
+    if "work_orders.view" not in grants or not grants.issuperset(required):
+        raise PermissionError
+    return grants
 
-    if new_status not in allowed_statuses:
-        raise ValueError("Invalid work order status.")
-    
+
+@company_write
+def create_repair_work_order(conn, machine_id, description, priority, user_id, *, company_id):
+    _order_grants(conn, company_id, user_id, "machines.view", "work_orders.create")
+    description = (description or "").strip()
+    if not description or str(priority) not in ("1", "2", "3"):
+        raise ValueError("Enter a description and select priority 1, 2 or 3.")
     cur = conn.cursor()
+    cur.execute("""
+        SELECT machine_id FROM Machine WHERE company_id = ? AND machine_id = ?
+    """, (company_id, machine_id))
+    if not cur.fetchone():
+        raise LookupError("Machine not found.")
+    # Serialize duplicate submissions without combining distinct faults or maintenance orders.
+    cur.execute("""
+        SELECT w.work_order_id FROM WorkOrder w JOIN Machine m ON m.machine_id = w.machine_id
+        WHERE m.company_id = ? AND w.machine_id = ? AND w.work_order_type = 'repair'
+            AND w.status NOT IN ('repair_complete', 'closed') AND w.notes = ?
+            AND NOT EXISTS (SELECT 1 FROM MachineFault f WHERE f.work_order_id = w.work_order_id)
+        ORDER BY w.work_order_id LIMIT 1
+    """, (company_id, machine_id, description))
+    duplicate = cur.fetchone()
+    if duplicate:
+        return duplicate["work_order_id"], False
+    cur.execute("""
+        INSERT INTO WorkOrder (machine_id, created_by, priority, notes, work_order_type, status)
+        SELECT machine_id, ?, ?, ?, 'repair', 'open'
+        FROM Machine WHERE company_id = ? AND machine_id = ?
+    """, (user_id, int(priority), description, company_id, machine_id))
+    order_id = cur.lastrowid
+    add_work_order_event(conn, order_id, "work_order_created",
+                         f"Manual repair created with priority {priority}.", user_id, company_id=company_id)
+    return order_id, True
 
-    if new_status in ["repair_complete", "closed"]:
-        cur.execute("""
-            UPDATE WorkOrder
-            SET status = ?,
-                completed_at = datetime('now')
-            WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
-                AND work_order_id = ?
-        """, (new_status, company_id, work_order_id))
+
+@company_write
+def record_status_change(conn, work_order_id, new_status, user_id, *, company_id):
+    grants = _order_grants(conn, company_id, user_id)
+    row = get_work_order_by_id(conn, work_order_id, company_id=company_id)
+    if not row:
+        raise ValueError("Work order not found.")
+    if new_status == "closed":
+        if "work_orders.close" not in grants:
+            raise PermissionError
+    elif not can_change_work_order(row, user_id, grants):
+        raise PermissionError
+    if new_status == row["status"]:
+        return False
+    if new_status not in work_order_status_options(row, user_id, grants):
+        raise ValueError("This status transition is not allowed.")
+
+    cur = conn.cursor()
+    cur.execute("""
+        UPDATE WorkOrder SET status = ?,
+            completed_at = CASE WHEN ? = 'repair_complete' THEN datetime('now') ELSE completed_at END
+        WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
+            AND work_order_id = ? AND status = ?
+    """, (new_status, new_status, company_id, work_order_id, row["status"]))
+    if cur.rowcount != 1:
+        raise ValueError("The work order changed. Reload and try again.")
+    add_work_order_event(conn, work_order_id, "status_updated",
+                         f"Work order status changed from {row['status']} to {new_status}.",
+                         user_id, company_id=company_id)
+    if new_status == "repair_complete":
+        if row["work_order_type"] == "repair":
+            message = "Repair marked complete."
+            if row["fault_id"] is not None:
+                close_machine_fault_for_work_order(conn, work_order_id, company_id=company_id)
+                message += " Linked fault closed and machine status refreshed."
+            add_work_order_event(conn, work_order_id, "repair_complete", message, user_id, company_id=company_id)
+        elif row["work_order_type"] == "maintenance":
+            service = complete_maintenance_schedule(conn, row["maintenance_id"], work_order_id, company_id=company_id)
+            add_work_order_event(conn, work_order_id, "maintenance_complete",
+                                 service,
+                                 user_id, company_id=company_id)
+    return True
+
+
+@company_write
+def request_work_order_part(conn, work_order_id, user_id, part_number, description,
+                            quantity, status, note, *, company_id):
+    grants = _order_grants(conn, company_id, user_id, "parts.view", "parts.add")
+    row = get_work_order_by_id(conn, work_order_id, company_id=company_id)
+    if not row:
+        raise ValueError("Work order not found.")
+    if not can_change_work_order(row, user_id, grants):
+        raise PermissionError
+    if status != "needed" and "parts.change_status" not in grants:
+        raise PermissionError
+    if status not in ("needed", "ordered", "received", "installed"):
+        raise ValueError("Invalid part status.")
+    add_work_order_part(conn, work_order_id, part_number, description, quantity, status, note,
+                        company_id=company_id)
+    if row["status"] != "waiting_on_parts":
+        record_status_change(conn, work_order_id, "waiting_on_parts", user_id, company_id=company_id)
+    add_work_order_event(conn, work_order_id, "part_added",
+                         f"Part requested: {description} | Qty: {quantity} | Status: {status}",
+                         user_id, company_id=company_id)
+
+
+@company_write
+def record_part_change(conn, work_order_id, part_id, user_id, status, *, company_id, details=None):
+    grants = _order_grants(conn, company_id, user_id, "parts.view")
+    part = get_work_order_part_by_id(conn, part_id, company_id=company_id)
+    if not part or part["work_order_id"] != work_order_id:
+        raise ValueError("Part request not found.")
+    if status not in ("needed", "ordered", "received", "installed"):
+        raise ValueError("Invalid part status.")
+    if (details is None or status != part["status"]) and "parts.change_status" not in grants:
+        raise PermissionError
+    if details is None:
+        if status == part["status"]:
+            return False
+        update_work_order_part_status(conn, part_id, status, company_id=company_id)
+        event = "part_status_updated"
+        message = f"Part {part['part_number'] or part['description']} status updated to {status}."
     else:
-        cur.execute("""
-            UPDATE WorkOrder
-            SET status = ?,
-                    completed_at = NULL
-            WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
-                AND work_order_id = ?
-        """, (new_status, company_id, work_order_id))
+        if not {"machines.view", "parts.edit"} <= grants:
+            raise PermissionError
+        number, description, quantity, note = details
+        update_work_order_part_details(conn, part_id, number, description, quantity, status, note,
+                                       company_id=company_id)
+        event = "part_request_updated"
+        message = f"Part request updated: {description} | status: {status}"
+    add_work_order_event(conn, work_order_id, event, message, user_id, company_id=company_id)
+    return True
 
-    conn.commit()
 
+@company_write
+def record_catalog_link(conn, part_id, catalog_id, user_id, *, company_id):
+    _order_grants(conn, company_id, user_id, "parts.view", "machines.view", "parts.edit")
+    part = get_work_order_part_by_id(conn, part_id, company_id=company_id)
+    catalog = get_catalog_part_by_id(conn, catalog_id, company_id=company_id)
+    if not part or not catalog:
+        raise LookupError("Part not found")
+    if part["part_id"] == catalog["part_id"]:
+        return
+    link_catalog_part_to_request(conn, part_id, catalog_id, company_id=company_id)
+    add_work_order_event(conn, part["work_order_id"], "catalog_part_linked",
+                         f"Part request linked to catalog part: {catalog['part_number'] or 'No part number'} - {catalog['name']}",
+                         user_id, company_id=company_id)
+
+
+@company_write
 def close_machine_fault_for_work_order(conn, work_order_id, *, company_id):
     cur = conn.cursor()
-
     cur.execute("""
-        UPDATE MachineFault
-        SET status = 'closed',
-            closed_at = datetime('now')
+        UPDATE MachineFault SET status = 'closed', closed_at = datetime('now')
         WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
-            AND work_order_id = ?
-            AND status = 'open'
+            AND work_order_id = ? AND status = 'open'
+            AND EXISTS (SELECT 1 FROM WorkOrder w WHERE w.work_order_id = MachineFault.work_order_id
+                        AND w.machine_id = MachineFault.machine_id AND w.status = 'repair_complete')
+        RETURNING machine_id
     """, (company_id, work_order_id))
+    for row in cur.fetchall():
+        refresh_machine_operational_state(conn, row["machine_id"], company_id=company_id)
 
-    conn.commit()
 
 def get_work_order_status_counts(conn, *, company_id):
     cur = conn.cursor()
@@ -343,22 +470,35 @@ def get_work_order_status_counts(conn, *, company_id):
     return counts
 
 @company_write
-def assign_work_order_mechanic(conn, work_order_id, mechanic_id, *, company_id):
-    if not any(row["user_id"] == mechanic_id for row in get_mechanics(conn, company_id=company_id)):
+def assign_work_order_mechanic(conn, work_order_id, mechanic_id, user_id, *, company_id):
+    _order_grants(conn, company_id, user_id, "work_orders.assign")
+    row = get_work_order_by_id(conn, work_order_id, company_id=company_id)
+    if not row:
+        raise ValueError("Work order not found.")
+    if row["status"] in ("repair_complete", "closed"):
+        raise ValueError("Completed or closed work orders cannot be reassigned.")
+    eligible = get_mechanics(conn, company_id=company_id)
+    mechanic = next((person for person in eligible if person["user_id"] == mechanic_id), None)
+    if not mechanic:
         raise ValueError("Employee is not eligible for this assignment.")
-    require_work_order(conn, company_id, work_order_id)
-    cur = conn.cursor()
+    if row["assigned_to"] == mechanic_id:
+        return False
 
+    cur = conn.cursor()
     cur.execute("""
-        UPDATE WorkOrder
-        SET assigned_to = ?,
-            status = CASE
-                WHEN status = 'open' Then 'assigned'
-                ELSE status
-            END
+        UPDATE WorkOrder SET assigned_to = ?,
+            status = CASE WHEN status = 'open' THEN 'assigned' ELSE status END
         WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
             AND work_order_id = ?
     """, (mechanic_id, company_id, work_order_id))
+    previous = row["assigned_to"]
+    description = f"Assigned to {mechanic['name']} (#{mechanic_id})."
+    if previous is not None:
+        description = (f"Reassigned from {row['assigned_to_name']} (#{previous}) "
+                       f"to {mechanic['name']} (#{mechanic_id}).")
+    add_work_order_event(conn, work_order_id, "mechanic_reassigned" if previous else "mechanic_assigned",
+                         description, user_id, company_id=company_id)
+    return True
 
 
 def get_work_orders_for_mechanic(conn, mechanic_id, *, company_id):
@@ -432,15 +572,17 @@ def create_machine_fault(conn, machine_id, item_name, operator_decision=None, *,
     return cur.lastrowid
 
 @company_write
-def update_machine_fault_last_reported(conn, fault_id, *, company_id):
+def update_machine_fault_last_reported(conn, fault_id, operator_decision=None, *, company_id):
     cur = conn.cursor()
 
     cur.execute("""
         UPDATE MachineFault
-        SET last_reported_at = datetime('now')
+        SET last_reported_at = datetime('now'),
+            operator_decision = CASE WHEN ? = 'down' THEN 'down' ELSE operator_decision END
         WHERE machine_id IN (SELECT machine_id FROM Machine WHERE company_id = ?)
-            AND fault_id = ?
-    """, (company_id, fault_id))
+            AND fault_id = ? AND status = 'open'
+    """, (operator_decision, company_id, fault_id))
+
 
 @company_write
 def link_fault_to_work_order(conn, fault_id, work_order_id, *, company_id):
@@ -451,6 +593,8 @@ def link_fault_to_work_order(conn, fault_id, work_order_id, *, company_id):
         JOIN Machine m ON m.machine_id = mf.machine_id
         JOIN WorkOrder wo ON wo.machine_id = m.machine_id
         WHERE m.company_id = ? AND mf.fault_id = ? AND wo.work_order_id = ?
+            AND mf.status = 'open' AND mf.work_order_id IS NULL
+            AND wo.status = 'open' AND wo.work_order_type = 'repair'
     """, (company_id, fault_id, work_order_id))
     if cur.fetchone() is None:
         raise ValueError("Fault and work order must belong to the same machine.")

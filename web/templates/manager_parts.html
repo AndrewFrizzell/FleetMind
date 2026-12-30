@@ -19,6 +19,10 @@
 
         <div class="card">
             <h2>Catalog Parts</h2>
+            <form method="GET">
+                <input type="search" name="q" value="{{ request.args.get('q', '') }}" placeholder="Number, name, description or manufacturer">
+                <button type="submit">Search</button>
+            </form>
 
             {% if has_permission("parts.add") and has_permission("parts.catalog_create") and has_permission("machines.view") %}
             <p>
@@ -57,7 +61,7 @@
                             <td>{{ part.manufacturer or "" }}</td>
                             <td>{{ part.unit_of_measure or "each" }}</td>
                             <td>
-                                {% if part.default_cost %}
+                                {% if part.default_cost is not none %}
                                     ${{ "%.2f"|format(part.default_cost) }}
                                 {% else %}
                                     N/A
